@@ -1,2 +1,3 @@
-# automated-factory-fire-safety
-Fire detection and prevention system for automated factories
+## Project report
+
+[Open the project report (PDF)](project-report.pdf)
