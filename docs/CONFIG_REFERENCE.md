@@ -17,6 +17,7 @@ All files are loaded into Pydantic v2 models with unknown keys rejected: configu
 | `CONFIG_DIR` | `config` | all Python services | Directory with the YAML files below. |
 | `SCENARIOS_DIR` | `scenarios` | simulator, bench | Directory with scenario files. |
 | `RUNS_DIR` | `runs` | recorder, bench | Output directory for run logs. |
+| `RESULTS_DIR` | `results` | bench | Output directory for batch results (`<batch>/runs.csv`, `summary.md`, replay files). |
 
 ## 2. `config/factory_topology.yaml`
 Blocks, machines and sensors (PLAN §3). `runtime` instantiates all agents from this file and the simulator creates all sensor nodes from it.

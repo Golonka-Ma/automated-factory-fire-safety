@@ -407,6 +407,7 @@ class Settings(ConfigModel):
     config_dir: Path = Path("config")
     scenarios_dir: Path = Path("scenarios")
     runs_dir: Path = Path("runs")
+    results_dir: Path = Path("results")
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "Settings":
@@ -421,6 +422,7 @@ class Settings(ConfigModel):
             "config_dir": "CONFIG_DIR",
             "scenarios_dir": "SCENARIOS_DIR",
             "runs_dir": "RUNS_DIR",
+            "results_dir": "RESULTS_DIR",
         }
 
         # Empty variables (e.g. `LLM_MODEL=` in .env) mean "use the default".
