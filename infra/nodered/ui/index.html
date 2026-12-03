@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Factory fire safety</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="mqtt.min.js"></script>
+    <script src="app.js" defer></script>
+</head>
+<body>
+<header>
+    <h1>Factory fire safety</h1>
+    <div id="clock">no clock yet</div>
+    <div id="connection" class="status-bad">disconnected</div>
+</header>
+
+<section class="panel" id="controls">
+    <h2>Scenario</h2>
+    <label>Scenario
+        <input id="scenario" list="scenario-ids" value="S1" size="8">
+        <datalist id="scenario-ids">
+            <option value="S0"><option value="S1"><option value="S2">
+            <option value="S2-veto"><option value="S3"><option value="S4">
+        </datalist>
+    </label>
+    <label>Seed <input id="seed" type="number" value="1" min="1" step="1"></label>
+    <label>Speed <input id="speed" type="number" value="1" min="0.05" max="20" step="0.05"></label>
+    <button id="btn-start">Load and start</button>
+    <button id="btn-speed">Set speed</button>
+    <button id="btn-stop">Stop</button>
+</section>
+
+<div id="a4-banner" class="banner hidden">
+    <span id="a4-text"></span>
+    <button id="btn-veto">Veto</button>
+</div>
+
+<main>
+    <section class="panel">
+        <h2>Factory</h2>
+        <div id="factory">no factory status yet</div>
+    </section>
+    <section class="panel">
+        <h2>Blocks</h2>
+        <table id="blocks"></table>
+    </section>
+    <section class="panel wide">
+        <h2>Machines</h2>
+        <table id="machines"></table>
+    </section>
+    <section class="panel">
+        <h2>Machine chart <select id="chart-machine"></select></h2>
+        <canvas id="chart" width="640" height="480"></canvas>
+    </section>
+    <section class="panel">
+        <h2>Event log</h2>
+        <ol id="events"></ol>
+    </section>
+    <section class="panel">
+        <h2>Fire brigade brief</h2>
+        <div id="brief">no brief</div>
+    </section>
+    <section class="panel">
+        <h2>Sensor verdicts</h2>
+        <table id="verdicts"></table>
+    </section>
+</main>
+</body>
+</html>

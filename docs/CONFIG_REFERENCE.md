@@ -269,7 +269,12 @@ Serves the static dashboard from the mounted directory `/data/ui` at `http://loc
 ```javascript
 module.exports = {
     // ...defaults...
-    httpStatic: '/data/ui',
-    httpStaticRoot: '/ui/',
+    flowFile: "flows.json",
+    flowFilePretty: true,
+    credentialSecret: false,   // the flows hold no credentials (anonymous broker)
+    httpStatic: "/data/ui",
+    httpStaticRoot: "/ui/",
 };
 ```
+
+The whole directory `infra/nodered` is mounted as `/data` (compose service `node-red`, profile `ui`). Files that Node-RED creates there at runtime (`.config.*.json`, `.flows.json.backup`, `package.json`, `lib/`, `node_modules/`) are ignored by git.

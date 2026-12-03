@@ -40,3 +40,19 @@ services:
   runtime:
     <<: *python-service
     command: ["python", "-m", "firesafety.runtime"]
+
+  # Optional (profile "ui"): MQTT flow view at http://localhost:1880/ and the dashboard at
+  # http://localhost:1880/ui/. The whole directory is mounted as /data (flows.json, settings.js, ui/).
+  node-red:
+    image: nodered/node-red:latest
+    profiles: ["ui"]
+    depends_on:
+      - mosquitto
+    ports:
+      - "1880:1880"
+    volumes:
+      - ./infra/nodered:/data
+    restart: unless-stopped
+
+
+
