@@ -277,6 +277,7 @@ class Rules(ConfigModel):
     zone_indicators: ZoneIndicators
     calm: CalmRules
     hysteresis_s: float
+    trace_period_s: float
     sources: SourceRules
     risk_score: RiskScoreRules
     fire_origin_confidence_sources: int = Field(ge=1)
