@@ -1,7 +1,6 @@
 import pytest
 from pydantic import ValidationError
 
-
 from firesafety.common import topics
 from firesafety.common.clock import SimClock
 from firesafety.common.enums import ClockState, ReadyComponent, RiskLevel, SystemState

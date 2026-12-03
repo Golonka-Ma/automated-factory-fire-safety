@@ -1,9 +1,7 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
-
 import pytest
-
 
 from firesafety.common import ids
 from firesafety.common.config import load_config
@@ -17,7 +15,6 @@ from firesafety.common.enums import (
 )
 from firesafety.common.messages import MachineFeatures
 from firesafety.common.rules import exceedance
-
 
 RULES = load_config(Path(__file__).resolve().parents[2] / "config").rules
 

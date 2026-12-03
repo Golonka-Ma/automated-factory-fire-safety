@@ -1,6 +1,7 @@
 """Follower of the simulation clock (`sim/clock`, PLAN §2.4)."""
 
 from collections.abc import Awaitable, Callable
+
 from firesafety.common import topics
 from firesafety.common.enums import ClockState
 from firesafety.common.messages import SimClockMessage

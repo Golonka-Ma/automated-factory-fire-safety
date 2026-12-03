@@ -24,13 +24,10 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, Protocol, Self
 
-
 import aiomqtt
 from pydantic import BaseModel
 
-
 from firesafety.common.topics import decode, matches, parse, qos_for
-
 
 log = logging.getLogger(__name__)
 

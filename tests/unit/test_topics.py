@@ -1,12 +1,10 @@
 import pytest
 
-
 from firesafety.common import messages as m
 from firesafety.common import topics as t
 from firesafety.common.enums import ReadyComponent
 from firesafety.common.envelope import new_envelope_fields
 from firesafety.common.topics import TopicKind
-
 
 PARSE_CASES = [
     (t.SIM_CLOCK, TopicKind.SIM_CLOCK, {}),

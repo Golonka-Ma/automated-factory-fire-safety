@@ -6,6 +6,7 @@ use the block id.
 """
 
 from typing import Annotated, Any, Literal
+
 from pydantic import Field, TypeAdapter, model_validator
 
 from firesafety.common.enums import (
