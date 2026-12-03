@@ -1,21 +1,28 @@
 """Running scenarios as fresh subprocesses (PLAN §9.1).
 
-
 For each (scenario, seed): create a run id, write `RUNS_DIR/<run_id>.meta.json`, start the recorder (and the
 runtime) with `--run-id`, then the simulator with `--autostart --wait-for ...`. All processes exit by
 themselves after the run; their output goes to `RUNS_DIR/<run_id>.<component>.log`. Then the run log is
 checked against the scenario's expected items.
+
+
+A batch (`run_batch`) appends the log path of every run to `RESULTS_DIR/<batch>/runs.txt` and then writes
+the report of all runs listed there, so several `bench run` calls (engines, models) can share one batch.
 """
 
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
 
-from firesafety.bench.expected import ItemResult, check, passed, read_log
+from firesafety.bench.expected import ItemResult, check, meta_path, passed, read_log
+from firesafety.bench.metrics import load_run
+from firesafety.bench.report import write_report
 from firesafety.common import ids
 from firesafety.common.config import Settings
 from firesafety.common.envelope import utc_now_iso
@@ -52,10 +59,6 @@ def parse_seeds(text: str) -> list[int]:
         else:
             seeds.append(int(part))
     return seeds
-
-
-def meta_path(log_path: Path) -> Path:
-    return log_path.with_name(log_path.name.removesuffix(".jsonl") + ".meta.json")
 
 
 def run_one(
@@ -123,10 +126,52 @@ def run_one(
             proc.wait(timeout=10)
     for out in outputs:
         out.close()
+    meta.update(sim_exit_code=sim_exit_code, finished=utc_now_iso())
+    meta_path(log_path).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     entries = read_log(log_path) if log_path.exists() else []
     results = check(scenario, entries, run_id)
     return RunResult(run_id, scenario_id, seed, log_path, sim_exit_code, results)
+
+
+def default_batch_name() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+
+
+def batch_runs(batch_dir: Path) -> list[Path]:
+    """Log paths listed in `<batch_dir>/runs.txt` (empty if the file does not exist)."""
+    runs_file = batch_dir / "runs.txt"
+    if not runs_file.exists():
+        return []
+    lines = runs_file.read_text(encoding="utf-8").splitlines()
+    return [Path(line.strip()) for line in lines if line.strip()]
+
+
+def run_batch(
+    scenarios: list[str],
+    seeds: list[int],
+    engine: str,
+    speed: float,
+    agents: bool,
+    settings: Settings,
+    batch: str,
+    on_result: Callable[[RunResult], None] | None = None,
+) -> list[RunResult]:
+    """Run every (scenario, seed), add the runs to the batch and write the batch report."""
+    batch_dir = settings.results_dir / batch
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    results: list[RunResult] = []
+    for scenario_id in scenarios:
+        for seed in seeds:
+            result = run_one(scenario_id, seed, engine, speed, agents, settings)
+            with (batch_dir / "runs.txt").open("a", encoding="utf-8") as fh:
+                fh.write(f"{result.log_path}\n")
+            results.append(result)
+            if on_result is not None:
+                on_result(result)
+    metrics = [load_run(path, settings.scenarios_dir) for path in batch_runs(batch_dir) if path.exists()]
+    write_report(metrics, batch_dir, batch)
+    return results
 
 
 def format_result(result: RunResult) -> str:

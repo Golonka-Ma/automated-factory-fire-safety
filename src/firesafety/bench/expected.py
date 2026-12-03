@@ -1,6 +1,5 @@
 """Evaluation of a scenario's `expected` items against a run log (docs/CONFIG_REFERENCE.md §5.3).
 
-
 Items are edge-based: an occurrence is the moment a condition becomes true. Initial values (zone
 `OBSERVATION`, machine `NORMAL`, verdict `TRUSTED`, evacuation `none`) are implicit, so the first message
 counts as an occurrence only if it differs from them.
@@ -46,11 +45,27 @@ def read_log(path: str | Path) -> list[LogEntry]:
     return entries
 
 
+def meta_path(log_path: Path) -> Path:
+    """`RUNS_DIR/<run_id>.meta.json` next to `RUNS_DIR/<run_id>.jsonl`."""
+    return log_path.with_name(log_path.name.removesuffix(".jsonl") + ".meta.json")
+
+
 def _parse(topic: str) -> topics.TopicInfo | None:
     try:
         return topics.parse(topic)
     except ValueError:
         return None
+
+
+def command_matches(item: ExpectedItem, info: topics.TopicInfo) -> bool:
+    """True when a `cmd/` topic has the action and target of a `command` item (the window is not checked)."""
+    if item.action is not None and info.action != item.action:
+        return False
+    if item.target is not None:
+        block, _, machine = item.target.partition(".")
+        if info.block != block or (machine and info.machine != machine):
+            return False
+    return True
 
 
 def _edges(
@@ -107,15 +122,8 @@ def occurrences(item: ExpectedItem, log: list[LogEntry]) -> list[float]:
     elif item.type == "command":
         for topic, payload in log:
             info = _parse(topic)
-            if info is None or info.kind != TopicKind.CMD:
-                continue
-            if item.action is not None and info.action != item.action:
-                continue
-            if item.target is not None:
-                block, _, machine = item.target.partition(".")
-                if info.block != block or (machine and info.machine != machine):
-                    continue
-            times.append(float(payload.get("sim_time", 0.0)))
+            if info is not None and info.kind == TopicKind.CMD and command_matches(item, info):
+                times.append(float(payload.get("sim_time", 0.0)))
     elif item.type == "verdict":
 
         def verdict_node(info: topics.TopicInfo) -> str | None:
