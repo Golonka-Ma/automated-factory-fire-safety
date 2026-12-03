@@ -1,12 +1,13 @@
 import pytest
 from pydantic import ValidationError
 
+
 from firesafety.common import topics
 from firesafety.common.clock import SimClock
 from firesafety.common.enums import ClockState, ReadyComponent, RiskLevel, SystemState
 from firesafety.common.envelope import make
 from firesafety.common.messages import SimClockMessage, SimReady, ZoneStatus
-from firesafety.common.mqtt import FakeBus, Payload
+from firesafety.common.mqtt import FakeBus, Payload, RecentIds
 
 
 def _zone_status() -> ZoneStatus:
@@ -105,3 +106,13 @@ async def test_clock_tracks_runs_and_ticks() -> None:
     assert runs == ["R1", ""]
     assert ticks == [1.0, 2.0]
     assert clock.state == ClockState.IDLE
+
+
+def test_recent_ids_drops_duplicates_and_forgets_old_ids() -> None:
+    recent = RecentIds(maxlen=2)
+    assert recent.seen_before("a") is False
+    assert recent.seen_before("a") is True
+    assert recent.seen_before("b") is False
+    assert recent.seen_before("c") is False  # "a" is forgotten (maxlen 2)
+    assert recent.seen_before("a") is False
+    assert recent.seen_before("c") is True

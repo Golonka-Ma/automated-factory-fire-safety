@@ -7,6 +7,10 @@ receive loop dispatches each message to every handler whose pattern matches.
 Handlers run one after another in the receive loop, so they must be fast. Long work (e.g. LLM calls) must
 be moved to a separate task by the caller.
 
+The broker delivers a message once per matching subscription of the client, so overlapping patterns
+(e.g. `#` and `operator/reset`) produce duplicate deliveries. `MqttBus` drops them by `msg_id`: each
+message is dispatched once, to every matching handler.
+
 On Windows, aiomqtt needs a selector event loop: start services with `run_async(main())`.
 """
 
@@ -16,15 +20,20 @@ import json
 import logging
 import sys
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, Protocol, Self
+
 
 import aiomqtt
 from pydantic import BaseModel
 
+
 from firesafety.common.topics import decode, matches, parse, qos_for
 
+
 log = logging.getLogger(__name__)
+
 
 Payload = dict[str, Any]
 Handler = Callable[[str, Payload], Awaitable[None]]
@@ -62,6 +71,25 @@ class _Dispatcher:
                 log.exception("handler for %r failed on topic %r", pattern, topic)
 
 
+class RecentIds:
+    """Bounded memory of recently seen message ids, used to drop duplicate deliveries."""
+
+    def __init__(self, maxlen: int = 10_000) -> None:
+        self._order: deque[str] = deque()
+        self._seen: set[str] = set()
+        self._maxlen = maxlen
+
+    def seen_before(self, msg_id: str) -> bool:
+        """True if `msg_id` was already seen; otherwise remember it and return False."""
+        if msg_id in self._seen:
+            return True
+        self._seen.add(msg_id)
+        self._order.append(msg_id)
+        if len(self._order) > self._maxlen:
+            self._seen.discard(self._order.popleft())
+        return False
+
+
 class MqttBus:
     """Connection to the broker. Use as `async with MqttBus(host, port, "runtime") as bus: ...`."""
 
@@ -70,6 +98,7 @@ class MqttBus:
         self._client = aiomqtt.Client(hostname=host, port=port, identifier=identifier)
         self._dispatcher = _Dispatcher(raise_errors=False)
         self._subscribed: set[str] = set()
+        self._recent = RecentIds()
         self._reader: asyncio.Task[None] | None = None
 
     async def __aenter__(self) -> Self:
@@ -107,6 +136,9 @@ class MqttBus:
                 if not isinstance(payload, dict):
                     log.warning("ignoring non-object payload on %r", topic)
                     continue
+                msg_id = payload.get("msg_id")
+                if isinstance(msg_id, str) and self._recent.seen_before(msg_id):
+                    continue  # duplicate delivery caused by overlapping subscriptions
                 await self._dispatcher.dispatch(topic, payload)
         except aiomqtt.MqttError:
             log.exception("MQTT connection lost")
@@ -114,6 +146,7 @@ class MqttBus:
 
 class FakeBus:
     """In-memory bus for unit tests. Delivers synchronously (inside `publish`) and records every message.
+
 
     With `strict=True` (default) every published topic must be in the catalog and its payload must
     validate against the model registered for that topic, so wrong topic/model pairs fail the test.

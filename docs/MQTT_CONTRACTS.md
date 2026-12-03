@@ -8,6 +8,7 @@ Every payload described here is implemented as a Pydantic v2 model in `firesafet
 * Payloads are JSON (UTF-8). Every payload model uses `extra="forbid"`.
 * QoS 1 for `cmd/`, `ack/`, `act/`, `operator/`, `sim/control`, `factory/emergency`, `factory/operator/request`. QoS 0 for everything else.
 * **No retained messages.** Every run must start from a clean state.
+* Receivers drop duplicate deliveries by `msg_id`: a client with overlapping subscriptions (e.g. `#` and `operator/reset`) receives a message once per matching subscription (`firesafety.common.mqtt.MqttBus` does this).
 * Topic strings MUST be built only with helpers from `firesafety.common.topics`.
 * Ids: block `B1`, machine `SZ-07`, node `B1.SZ-07.T1`, incident `INC-<block>-<n>`, worker `W-<block>-<n>`. Run: `<scenario>-<seed>-<engine>-<yyyymmddThhmmss>` when created by the bench; the simulator generates `<scenario>-<seed>-<yyyymmddThhmmss>` when `load` has no `run_id`.
 * Machine references outside a machine topic (e.g. `SuppressionReport.target`, `ZoneAction.target`, scenario targets): `<block>.<machine>`, e.g. `B1.SZ-07`; block-level targets use the block id.
