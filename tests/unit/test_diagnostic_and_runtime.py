@@ -38,6 +38,7 @@ def _run(health: NodeHealth, times: range, **inputs: Any) -> HealthVerdict:
 
 # NodeHealth state machine
 
+
 def test_bad_link_degrades_and_recovers_after_hold() -> None:
     health = _health()
     assert _run(health, range(0, 5), rssi_dbm=-95.0) == HealthVerdict.DEGRADED
@@ -100,6 +101,7 @@ def test_group_deviation_isolates_the_outlier() -> None:
 
 # DiagnosticAgent on a fake bus
 
+
 async def test_diagnostic_agent_quarantines_with_substitute() -> None:
     bus = FakeBus()
     clock = SimClock()
@@ -133,6 +135,7 @@ async def test_diagnostic_agent_quarantines_with_substitute() -> None:
 
 
 # ScopedBus and Runtime
+
 
 async def test_scoped_bus_drops_old_handlers() -> None:
     bus = FakeBus()
