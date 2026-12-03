@@ -147,6 +147,16 @@ EMERGENCY_ALL = "emergency/#"
 TRACE_ALL = "trace/+"
 
 
+def machine_commands(block: str, machine: str) -> str:
+    """Every command addressed to one machine."""
+    return f"cmd/block/{_seg(block)}/machine/{_seg(machine)}/+"
+
+
+def block_machine_statuses(block: str) -> str:
+    """Statuses of every machine of one block."""
+    return f"block/{_seg(block)}/machine/+/status"
+
+
 def machine_acks(block: str, machine: str) -> str:
     """Acks of every command addressed to one machine."""
     return f"ack/cmd/block/{_seg(block)}/machine/{_seg(machine)}/#"

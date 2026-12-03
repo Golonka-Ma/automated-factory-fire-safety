@@ -120,7 +120,7 @@ Every `cmd/` payload contains `authority_level` (A1–A4), `params`, `reason` an
 |---|---|---|---|
 | `emergency/suppression` | SuppressionAgent → MachineAgent, FactoryAgent, FireSupportAgent | on change | `target`, `ordered_by`, `agent`, `suppression_state`, `discharges_left` |
 | `emergency/evacuation` | EvacuationAgent → simulator, FactoryAgent, FireSupportAgent | 1 Hz while evacuating | `evacuation_mode`, `blocks[]`, `avoid_blocks[]`, `persons_to_evacuate`, `persons_safe`, `man_down_ids[]` |
-| `trace/<agent_id>` | every decision agent → recorder, UI | per decision | `DecisionTrace` (§5) |
+| `trace/<agent_id>` | every decision agent → recorder, UI | when the decision changes, on guard rejections, decider errors and LLM calls; otherwise every `trace_period_s` | `DecisionTrace` (§5) |
 
 ## 4. Enumerations
 
