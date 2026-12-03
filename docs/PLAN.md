@@ -1,615 +1,834 @@
-# Design Document and Implementation Plan: Fire Detection and Prevention System (MAS / LangGraph)
+# Fire Detection & Prevention MAS — Design Document and Implementation Plan
 
-**Document Version:** 1.1
-**Purpose:** Technical specification for implementing agents (AI Coding Agents) and the development team.
-**Tech Stack:** Python 3.11+, Eclipse Mosquitto (MQTT), Node-RED, LangGraph, LangChain, Ollama, Pydantic v2, Docker Compose.
+| | |
+|---|---|
+| **Version** | 4.0 (merged; supersedes v1.1 and v3.0) |
+| **Status** | Draft — scope is being agreed, see §13 |
+| **Audience** | Development team and autonomous coding agents |
+| **Stack** | Python 3.12, Pydantic v2, aiomqtt, NumPy, PyYAML, Eclipse Mosquitto (MQTT), Node-RED, Docker Compose. Stage 2 adds LangGraph, LangChain, Ollama. |
 
----
 
-## 1. Project Analysis and Prototype Scope
-### 1.1. System Objective
-The system implements the *Ubiquitous Computing* paradigm in an automated factory (Industry 5.0). Instead of reacting to an open fire, the system detects fire precursors (gases: $O_3, CO, H_2$, leakage current, phase asymmetry, gradient $\Delta T/\Delta t$) and takes autonomous preventive actions (derating, power isolation, local micro-suppression, HVAC containment), escalating the incident to the factory level and emergency services (PSP) only in the event of local action failure.
+## 0. How to Use This Document
 
-### 1.2. Key Requirement: Dual Architecture (Strategy Pattern)
-The system must allow running the same simulation scenarios in two decision-making modes (switched via the `DECISION_ENGINE=deterministic|langgraph` environment variable):
-  1. **Deterministic Mode (`deterministic`):** Agents defined in pure Python as independent classes implementing finite state machines (FSM) based on strict threshold rules, trends, and voting logic (2 out of N).
-  2. **LLM Agent Mode (`langgraph`):** Agents implemented as dedicated classes wrapping state graphs in **LangGraph**, making decisions based on structured context (Structured Outputs / Tool Calling) using local models (e.g., `qwen2.5:7b`, `llama3.1:8b`) served by **Ollama**.
+* The documentation set is the single source of truth for the implementation:
+  * `docs/PLAN.md` (this file) — goals, architecture, agent logic, simulator behavior, LangGraph design, evaluation, roadmap, decisions;
+  * [`docs/MQTT_CONTRACTS.md`](MQTT_CONTRACTS.md) — topics, envelope, payloads, enumerations;
+  * [`docs/CONFIG_REFERENCE.md`](CONFIG_REFERENCE.md) — environment variables, configuration files, scenario file format.
+* The project report (`project-report.pdf.pdf`) only illustrates the concept. Where it differs from these documents, the documents win.
+* Working rules for coding agents are in `CLAUDE.md` (repository root). Each phase of §11 is broken down into a task file `docs/tasks/Pn.md`.
+* The keywords **MUST**, **MUST NOT**, **SHOULD** and **MAY** are normative.
+* All numbers (thresholds, timers, rates) are defaults. They live in `config/*.yaml`. Code MUST NOT hardcode them.
+* Stage 1 (deterministic) is specified in full detail (§3–§6). Stage 2 (LangGraph) is specified to the level needed to stay logically consistent with Stage 1 (§7).
+* Items marked **[OPEN-n]** are not decided yet (§13.2). Do not implement them until they are resolved.
+* Each phase in §11 has acceptance criteria. A phase is done only when they pass.
 
-### 1.3. Simplifying Assumptions (Scope Excluded from Implementation)
-For the simulation prototype, the following simplifications relative to the full documentation are assumed:
 
-  * **No Computer Vision (CV):** Image analysis and video streams are omitted. Only raw scalar signals (temperature, gases, voltages/currents) are simulated.
-  * **Ideal Actuators (Mock PLC):** Safety PLC hardware layer is assumed absent. Every `cmd/.../{derate,isolate,suppress,containment}` command sent by an agent is immediately and faultlessly acknowledged (`ack/...` with status `DONE`) by the environment simulator.
-  * **Simplified Evacuation:** No pathfinding/A* algorithms. `EvacuationAgent` publishes only a list of dangerous zones to avoid (`avoid_zones[]`) and monitors the headcount balance.
-  * **Simplified Suppression:** The system does not control extinguishing agent physics. The agents' task is to correctly locate the source (`fire_origin`) and issue a `suppress` command. Upon receiving the command, the simulator automatically starts decaying parameters (unless the scenario assumes Li-ion cell *thermal runaway*).
-  * **Stochastic Worker Model:** No real-time position tracking. The simulator periodically publishes the number of people in a zone and random events (`man_down_flag = true` low probability or getting lost in the zone during evacuation).
-
-# Design Document and Implementation Plan: Fire Detection and Prevention System (MAS / LangGraph + Node-RED)
-
-**Document Version:** 3.0 (Two-Stage Prototype Roadmap: Pure Python FSM vs. LangGraph Edge-LLM Benchmark)  
-**Purpose:** Technical specification for implementing AI Coding Agents and the development team.  
-**Tech Stack:** Python 3.11+ (All Operational, Deterministic & Agentic Logic), Node-RED (MQTT Flow Visualizer, Environment Simulator & WebSocket Dashboard Bridge), Eclipse Mosquitto (MQTT), LangGraph, LangChain, Ollama (Edge-sized models for AMD RX 6800 16GB), Pydantic v2, Docker Compose.
-
----
-
-## 1. Project Analysis and Prototype Scope
+## 1. Goals and Scope
 
 ### 1.1. System Objective
-The system implements the *Ubiquitous Computing* paradigm in an automated factory (Industry 5.0). Instead of reacting to an open fire, the system detects fire precursors (gases: $O_3, CO, H_2$, leakage current, phase asymmetry, gradient $\Delta T/\Delta t$) and takes autonomous preventive actions (derating, power isolation, local micro-suppression, HVAC containment), escalating the incident to the factory level and emergency services (PSP) only in the event of local action failure.
+The system follows the *Ubiquitous Computing* paradigm in an automated factory (Industry 5.0). Instead of reacting to open fire, it detects fire precursors (gases O3, CO, H2, smoke, leakage current, phase asymmetry, temperature and its gradient T/t) and takes autonomous preventive actions: derating, power isolation, local micro-suppression and HVAC containment. The incident is escalated to the factory level, evacuation and the fire brigade (PSP) only if local actions fail.
 
-### 1.2. Two-Stage Development & Research Methodology
-The project is structured into two sequential implementation stages designed for an objective comparative benchmark (measuring **detection effectiveness/accuracy** and **reaction latency** across scenarios S1–S4):
+### 1.2. Research Objective
+This is an academic project. Its purpose is to compare two ways of designing the decision layer of the same multi-agent system (MAS):
 
-* **Stage 1 — Pure Python Deterministic Prototype (`DECISION_ENGINE=deterministic`):**
-  * 100% deterministic multi-agent system built in pure Python.
-  * All state storage, sliding windows, threshold rules (Section 3.3 of specification), and finite state machines (FSM: `OBSERVATION` $\rightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`) reside in Python memory.
-  * Node-RED operates strictly as a non-intrusive MQTT plugin: generating raw simulated sensor streams, visualizing inter-agent message flows, and displaying state/metrics on the web dashboard.
-* **Stage 2 — LangGraph Port of Decision Agents (`DECISION_ENGINE=langgraph`):**
-  * **Shared Deterministic Foundation (Reused 1:1 from Stage 1):** Trivial/high-frequency DSP tasks—such as raw data ingestion, noise filtering, gradient calculation ($\Delta T/\Delta t$), and $3\sigma$ sensor health diagnostics—remain pure deterministic Python classes (`Perception` & `Horizontal` layers).
-  * **LangGraph Decision Layer:** High-level decision agents (`MachineAgent`, `ZoneAgent`, `FactoryAgent`, `FireSupportAgent`) are ported to **LangGraph** (`StateGraph`) modeling the exact same state transitions (`OBSERVATION` $\rightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`), augmented with **LangChain Tools** allowing agents to actively query neighbor machine states, historical sensor trends, and factory topology before acting.
-  * **Edge Hardware Target (AMD RX 6800, 16 GB VRAM):** Models served via Ollama must be lightweight, edge-compatible models (e.g., `qwen2.5:3b`, `qwen2.5:7b-instruct-q4_K_M`, `llama3.2:3b`, or `phi3.5:3.8b`) with ROCm acceleration, reflecting realistic factory Edge Gateway constraints.
+1. **Classical design — Stage 1, `DECISION_ENGINE=deterministic`.** Rule-based agents: thresholds, hysteresis, timers, voting and finite state machines (FSM).
+2. **LLM-based design — Stage 2, `DECISION_ENGINE=langgraph`.** The same agents, with the decision step delegated to a local LLM orchestrated by LangGraph.
 
-### 1.3. Strict Architectural Boundary: Python vs. Node-RED
-* **Operational & Decision-Making Logic (100% Python `mas-runtime`):** All DSP filtering, anomaly detection ($3\sigma$), FSM state transitions, LangGraph reasoning, and crisis coordination **must be implemented exclusively in Python**. Node-RED must **never** contain threshold rules, state transitions, or safety logic.
-* **Node-RED Scope (Strictly Two Purposes):**
-  1. **Visualizing MQTT Data Flows Between Python Agents:** Live, inspectable flow tabs (`debug` nodes, `node.status` badges, and telemetry taps) mapping how messages propagate across layers (`raw/...` $\rightarrow$ `block/...` $\rightarrow$ `health/...` $\rightarrow$ `factory/...` $\rightarrow$ `cmd/...` $\rightarrow$ `ack/...`).
-  2. **Extracting Simulation & Telemetry Data for the Dashboard:** Running the physical environment/scenario simulator, recording reaction timestamps for latency benchmarking, aggregating state snapshots, and streaming them via WebSocket to the standalone web dashboard.
+Everything except the decision step is shared by both variants: simulator, perception, diagnostics, crisis execution, MQTT contracts, feature extraction and safety guards. Differences in results can therefore be attributed to the decision method. The comparison criteria are defined in §9.
 
-### 1.4. Simplifying Assumptions (Scope Excluded from Implementation)
-* **No Computer Vision (CV):** Image analysis and video streams are omitted. Only raw scalar signals (temperature, gases, voltages/currents) are simulated.
-* **Ideal Actuators (Mock PLC):** Safety PLC hardware layer is assumed absent. Every `cmd/.../{derate,isolate,suppress,containment}` command sent by a Python agent is immediately acknowledged (`ack/...` with status `DONE`) by the Node-RED simulator.
-* **Simplified Evacuation:** No pathfinding/A* algorithms. Python's `EvacuationAgent` publishes only a list of dangerous zones to avoid (`avoid_zones[]`) and monitors headcount balance.
-* **Simplified Suppression:** The Node-RED simulator reacts to `suppress` commands by decaying physical parameters according to active scenario rules (unless the scenario simulates Li-ion cell *thermal runaway* in S2).
-* **Stochastic Worker Model:** Simulated inside Node-RED; periodically publishes zone occupancy and random `man_down_flag = true` events during evacuation.
+### 1.3. Simplifying Assumptions
 
----
+| Area | Full concept (report) | Prototype |
+|---|---|---|
+| Computer vision, thermal cameras | CV and thermal imaging | Not implemented. Replaced by redundant scalar sensors: 3 temperature sensors per machine, 2 zone gas/smoke sensors and 2 airflow sensors per block (§3.2). |
+| Safety PLC | Hardware interlocks | Mock PLC inside the simulator: applies physical effects and acknowledges commands. Safety interlocks are software guards shared by both engines (§5.9). |
+| Wireless mesh | Real network | Simulated link quality (RSSI, packet loss, battery) per sensor node. |
+| Worker tracking | Per-employee position (CV, NFC) | Per-block occupancy count, assembly-point count and man-down events. |
+| Evacuation routing | Route computation | List of blocks to avoid plus headcount balance. |
+| Suppression physics | Real extinguishing | Scenario-defined parameter decay, or no effect (Li-ion thermal runaway). |
+| Security | TLS, ACL per topic | Anonymous local broker. |
+| Deployment | Edge gateway per block | All agents in one Python process. Agents communicate only through MQTT. |
 
-## 2. System Architecture and Communication Topology
+### 1.4. Out of Scope
+AGV rerouting, ERP rescheduling, gate and hydrant control, thermal video for the fire brigade, mesh self-healing, real integration with the fire brigade (the brief is published on MQTT only), multi-host deployment.
 
-### 2.1. Infrastructure Components (Docker Compose)
-The architecture consists of **4 containers**:
-1. **`mosquitto`**: MQTT Broker (port `1883`, WebSockets `9001`) serving as the Event Bus for all layers.
-2. **`node-red`**: Visualization & Simulation environment built exclusively with **core nodes** (no third-party `node-red-dashboard` required):
-   * **Tab 1 — Environment Simulator & Scenario Player:** Generates high-frequency raw telemetry (`raw/...`), interpolates scenario trajectories (S1–S4), injects sensor faults upon UI trigger, and updates physical state when Python agents publish `cmd/#`.
-   * **Tab 2 — Inter-Agent MQTT Flow Visualizer:** Subscribes to every MQTT layer (`raw/#`, `block/+/machine/+/+`, `health/#`, `block/+/status`, `factory/#`, `cmd/#`, `ack/#`, `emergency/#`) arranged left-to-right in architectural order with live `node.status` indicators and toggleable `debug` nodes.
-   * **Tab 3 — Dashboard Data Extractor, Benchmark Logger & WebSocket Bridge:** Extracts simulation states, Python agent outputs, and reaction-time metrics (`t_anomaly_start` vs. `t_first_cmd_ack`) into `flow` context, pushing updates over WebSocket (`/ws/factory`), while serving standalone UI files (`index.html`, `styles.css`, `app.js`) and `POST /api/sim`.
-3. **`ollama`**: Local LLM server configured for AMD ROCm (`HSA_OVERRIDE_GFX_VERSION=10.3.0` for RX 6800) running edge-sized quantized models (`3B`–`7B` parameters, `< 6 GB` VRAM footprint) on port `11434`.
-4. **`mas-runtime`**: Python process executing **all** operational, deterministic, and LangGraph agent logic.
 
-### 2.2. Agent Class Hierarchy & Code Reuse Split (Python `mas-runtime`)
-All agents inherit from `BaseAgent` (`src/agents/base_agent.py`), which handles MQTT pub/sub, UUIDv7 message headers, and simulation clock synchronization (`sim/clock`).
+## 2. Architecture
 
-#### Shared Deterministic Core (~75% of Python codebase — identical in Stage 1 & Stage 2):
-* **Perception Layer (`src/agents/perception/`):**
-  * `EnergyReaderAgent`: Processes raw samples $I_1, I_2, I_3, U_1, U_2, U_3$, calculates `phase_asymmetry`, `i_leak`, detects `arc_flag`.
-  * `TemperatureReaderAgent`: Buffers samples in sliding window, applies median spike filter, calculates `t_max`, `t_avg`, and `dT_dt` ($^\circ\text{C/min}$).
-  * `GasPrecursorReaderAgent`: Aggregates $CO, CO_2, O_3, H_2$ readings and `smoke_obscuration`.
-  * `AirflowReaderAgent`: Processes ventilation data (`v_air`, `direction`, `hvac_mode`).
-  * `WorkerTrackerAgent`: Aggregates raw zone presence events (`occupancy_count`) and `man_down_flag`.
-* **Horizontal Layer (`src/agents/horizontal/`):**
-  * `DiagnosticAgent`: Monitors `heartbeat`, `rssi`, and neighbor deviations ($>3\sigma$). Issues verdicts (`TRUSTED`, `DEGRADED`, `QUARANTINED`, `DEAD`) and calculates `substitute_value`.
-* **Crisis Execution Layer (`src/agents/crisis/`):**
-  * `SuppressionAgent`, `EvacuationAgent`: Execute deterministic safety actuation and headcount tracking upon receiving `cmd/...` or `factory/emergency`.
+### 2.1. Runtime Components
 
-#### Swappable Decision Layer (~25% of Python codebase — switched via `DECISION_ENGINE`):
-* **Stage 1 (`src/agents/deterministic/`):**
-  * `DeterministicMachineAgent`: Pure Python rule engine evaluating `thresholds.yaml`, sensor health verdicts, and `duty_state == "overload"` adaptive rules.
-  * `DeterministicZoneAgent`: Pure Python FSM managing `OBSERVATION` $\leftrightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`, 2-of-N voting for A3 suppression, and `60s`/`120s` timers.
-  * `DeterministicFactoryAgent` & `DeterministicFireSupportAgent`: Global state aggregation, A4 `30s` operator countdown, and template-based PSP brief generation.
-* **Stage 2 (`src/agents/langgraph_llm/`):**
-  * `LangGraphMachineAgent`, `LangGraphZoneAgent`, `LangGraphFactoryAgent`, `LangGraphFireSupportAgent`: Wrap a compiled LangGraph `StateGraph` modeling the exact same state machine (`OBSERVATION`, `PREVENTION`, `ESCALATION`) and risk levels (`NORMAL`, `NOTICE`, `WARNING`, `CRITICAL`).
-  * **Active Sensor & Neighbor Query Tools (`tools.py`):** Unlike passive deterministic agents, LangGraph agents are equipped with read-only inspection tools (e.g., `query_sensor_history(machine_id, metric, window_sec)`, `inspect_neighbor_machines(block_id)`, `check_diagnostic_verdicts(block_id)`) alongside idempotent action tools (`dispatch_machine_command`, `set_hvac_containment`) to actively investigate anomalies before committing to high-cost A2/A3 actions.
+| Service | Technology | Role |
+|---|---|---|
+| `mosquitto` | Eclipse Mosquitto 2 | MQTT broker. Port `1883` (MQTT), `9001` (WebSockets). |
+| `simulator` | Python, `firesafety.sim` | Scenario player, physical model, sensor nodes, fault injection, mock PLC, worker model, simulation clock. |
+| `runtime` | Python, `firesafety.runtime` | All agents (perception, diagnostics, decision, crisis). |
+| `recorder` | Python, `firesafety.recorder` | Subscribes to `#` and writes one JSONL file per run (`runs/<run_id>.jsonl`). Source data for all metrics. |
+| `node-red` | Node-RED | MQTT flow visualizer; serves the static HTML dashboard (§8). |
+| `ollama` | Ollama, compose profile `llm` | LLM server, Stage 2 only (§7.7). |
 
----
-
-## 3. Project Directory Structure
+Node-RED and the dashboard MUST NOT contain thresholds, state machines, safety logic or metric computation. Node-RED only displays MQTT traffic and hosts the dashboard page. The dashboard connects to Mosquitto over WebSockets, displays messages and publishes operator and simulation control messages.
 
 ```text
-fire-prevention-mas/
-├── docker-compose.yml              # Orchestration: Mosquitto, Node-RED, Ollama (ROCm), MAS-Runtime
-├── pyproject.toml                  # Python dependencies (langgraph, langchain-ollama, paho-mqtt, pydantic, numpy)
-├── .env.example                    # Configuration (MQTT_HOST, DECISION_ENGINE, OLLAMA_MODEL)
-├── README.md                       # Setup, ROCm GPU config, and benchmark execution guide
-│
-├── infra/                          # Infrastructure & Node-RED configuration
-│   ├── mosquitto/
-│   │   └── mosquitto.conf          # Broker configuration (allow_anonymous true, websockets)
-│   └── nodered/
-│       ├── settings.js             # Configured with httpStatic: '/data/ui' to serve external UI files
-│       ├── flows.json              # Node-RED flows: Simulator, MQTT Flow Visualizer, Dashboard Bridge
-│       ├── scenarios/              # Scenario definitions mounted into Node-RED (/data/scenarios)
-│       │   ├── s1_arc_fault.json   # Arc fault in cabinet SZ-07 (Block B1) -> handled locally
-│       │   ├── s2_li_ion.json      # Cell thermal runaway in R-12 (Block B2) -> escalation & PSP
-│       │   ├── s3_sensor_fault.json# Drift & spikes of T1 sensor on M1 -> A1 quarantine
-│       │   └── s4_overload.json    # Planned overload vs M3 winding damage -> 70% derating
-│       └── ui/                     # Separated Frontend Files (served natively by Node-RED)
-│           ├── index.html          # Main Dashboard, Benchmark Metrics & Simulator Control HTML
-│           ├── styles.css          # Dark industrial theme, responsive grid, status badges
-│           └── app.js              # WebSocket client, Canvas charts, latency table, REST API triggers
-│
-├── config/                         # Declarative factory & threshold configuration for Python MAS
-│   ├── factory_topology.yaml       # Definition of blocks (B1, B2), machines (SZ-07, R-12, M1, M3)
-│   └── thresholds.yaml             # NOTICE, WARNING, CRITICAL thresholds (used strictly by Python)
-│
-├── src/                            # Python Multi-Agent System (ALL operational & decision logic)
-│   ├── common/
-│   │   ├── __init__.py
-│   │   ├── schemas.py              # Pydantic v2 models for raw readings, MQTT messages, and state store
-│   │   ├── enums.py                # RiskLevel, SystemState, FireClass, HealthVerdict, AuthorityLevel
-│   │   ├── mqtt_client.py          # Asynchronous MQTT wrapper with UUIDv7 support
-│   │   ├── state_store.py          # Thread-safe in-memory state & rolling history store (used by FSM & LG tools)
-│   │   └── config_loader.py        # Loading YAML and environment variables
-│   │
-│   ├── agents/
-│   │   ├── base_agent.py           # Base class BaseAgent (lifecycle, MQTT subscriptions, sim/clock sync)
-│   │   ├── perception/             # Shared Stage 1 & 2: Energy, Temperature, Gas, Airflow, Worker Readers
-│   │   ├── horizontal/             # Shared Stage 1 & 2: DiagnosticAgent (3-sigma statistics, quarantine)
-│   │   ├── deterministic/          # Stage 1: Deterministic Machine, Zone, Factory, FireSupport Agents
-│   │   ├── langgraph_llm/          # Stage 2: LangGraph StateGraphs, Sensor Query Tools & Edge-LLM Agents
-│   │   └── crisis/                 # Shared Stage 1 & 2: SuppressionAgent, EvacuationAgent
-│   │
-│   └── main.py                     # Agent registry instantiating the system per DECISION_ENGINE
-│
-└── tests/                          # Unit, integration, and benchmark comparison tests
-    ├── test_schemas.py
-    ├── test_perception_agents.py
-    └── test_benchmark_e2e.py       # Automated runner comparing Deterministic vs. LangGraph latency & accuracy
+  Dashboard (served by Node-RED, WS :9001)
+     ── sim/control, operator/* ──────────►  ┌──────────────┐  ◄── recorder (subscribes #) → runs/<run_id>.jsonl
+  Node-RED flow visualizer (subscribes)      │  Mosquitto   │
+                                           └──────────────┘
+  simulator  publishes: raw/*, health/<node>/{heartbeat,link}, sim/clock, sim/truth, ack/*
+             consumes : cmd/* (mock PLC), act/*, emergency/evacuation, sim/control
+  runtime    publishes: block/*, health/<node>/verdict, factory/*, cmd/*, act/*, emergency/*, trace/*
+             consumes : raw/*, health/*, block/*, factory/*, ack/*, emergency/*, operator/*, sim/clock
 ```
 
----
+### 2.2. Agent Catalog
 
-## 4. Node-RED Architecture: MQTT Flow Visualization & Dashboard Data Extraction
+The agent hierarchy follows the project report. "Shared" agents are identical in both stages. "Swappable" agents have two decision implementations (§2.3).
 
-Node-RED uses **zero external dashboard plugins** and contains **zero operational/decision rules**. Everything runs on built-in core nodes (`inject`, `function`, `mqtt in`, `mqtt out`, `http in`, `http response`, `file in`, `websocket out`, `link in/out`, `debug`).
+| Agent | Layer | Instances | Subscribes | Publishes | Variant |
+|---|---|---|---|---|---|
+| `TemperatureReaderAgent` | Perception | 1 per machine | its temperature nodes on `raw/...` | `block/<b>/machine/<m>/temperature` | shared |
+| `EnergyReaderAgent` | Perception | 1 per machine | its energy node | `block/<b>/machine/<m>/energy` | shared |
+| `GasReaderAgent` | Perception | 1 per machine + 1 per block (zone context) | its gas nodes | `block/<b>/machine/<m>/gases`, `block/<b>/zone/gases` | shared |
+| `AirflowReaderAgent` | Perception | 1 per block | airflow nodes | `block/<b>/airflow` | shared |
+| `WorkerTrackerAgent` | Perception | 1 per block | `raw/block/<b>/workers` | `block/<b>/workers` | shared |
+| `DiagnosticAgent` | Horizontal | 1 | `health/+/heartbeat`, `health/+/link`, reader outputs, `operator/reset` | `health/<node>/verdict` | shared |
+| `MachineAgent` | Local | 1 per machine | readers of its machine, verdicts of its nodes, `ack/...` of its machine, `emergency/suppression` | `block/<b>/machine/<m>/status`, `trace/...` | **swappable** |
+| `ZoneAgent` | Local | 1 per block | machine statuses, zone gases, airflow, workers, zone verdicts, acks, `factory/emergency`, `operator/reset` | `block/<b>/status`, `cmd/block/<b>/...`, `trace/...` | **swappable** |
+| `FactoryAgent` | Global | 1 | `block/+/status`, `emergency/#`, `ack/#`, `operator/veto` | `factory/status`, `factory/emergency`, `factory/operator/request`, `cmd/...`, `trace/...` | **swappable** |
+| `SuppressionAgent` | Crisis | 1 | `cmd/block/+/machine/+/suppress`, `factory/emergency`, `ack/act/#` | `act/...`, `ack/.../suppress`, `emergency/suppression` | shared |
+| `EvacuationAgent` | Crisis | 1 | `factory/emergency`, `block/+/workers`, `block/+/status` | `emergency/evacuation` | shared |
+| `FireSupportAgent` | Crisis | 1 | `factory/emergency`, `block/+/status`, `block/+/machine/+/status`, `emergency/#` | `factory/brief/<incident_id>`, `trace/...` | **swappable** (brief text only) |
 
-### 4.1. Separating UI Files from `flows.json`
-1. **`docker-compose.yml`** mounts `./infra/nodered/ui` to `/data/ui` and `./infra/nodered/scenarios` to `/data/scenarios` inside the `node-red` container.
-2. **`infra/nodered/settings.js`** enables static asset serving:
-   ```javascript
-   httpStatic: '/data/ui',
-   httpStaticRoot: '/ui/', // Serves /data/ui/styles.css at http://localhost:1880/ui/styles.css
-   ```
-3. **Entry Route (`GET /factory`)**:
-   * `http in` (`GET /factory`) $\rightarrow$ `file in` (`/data/ui/index.html`) $\rightarrow$ `http response` (`Content-Type: text/html; charset=utf-8`).
+In the report the worker and airflow agents belong to the zone layer. Here they are readers that feed `ZoneAgent`; the information flow is the same. The zone `GasReaderAgent` corresponds to the report's "zone reader agents" (the same agents used in another context).
 
-### 4.2. Tab 1: Environment Simulator & Scenario Player (`tab_sim`)
-* **Scenario & Fault Control (`POST /api/sim`)**:
-  * `{ "action": "scenario", "value": "S1|S2|S3|S4|NORMAL" }` — loads scenario JSON from `/data/scenarios/` via `file in` + `json` node, records `anomaly_start_sim_time` for benchmarking, and initializes `global.sim`.
-  * `{ "action": "speed", "value": 1|2|5|10 }` — adjusts simulation time step $\Delta t_{sim} = \Delta t_{real} \times \text{speed\_multiplier}$.
-  * `{ "action": "inject", "value": "SPIKE|STALE|OUT_OF_RANGE|GARBAGE|MAN_DOWN" }` — pushes one-off raw anomalies into `sim.queue` to test Python Reader/Diagnostic agents.
-  * `{ "action": "veto" }` / `{ "action": "reset" }` — publishes operator inputs to `sim/control` for Python `FactoryAgent`.
-* **5 Hz Telemetry Generator (`inject` every `0.2s`)**: Advances `sim.sim_time_sec`, interpolates trajectories ($O_3, CO, H_2, T_{base}, I_{base}, I_{leak}$) with Gaussian noise, and publishes to `raw/block/<b>/machine/<m>/sensors`, `raw/block/<b>/zone/sensors`, and `sim/clock`.
-* **Actuator Physics Response (`mqtt in` on `cmd/#`)**: Updates physical state in `global.sim` upon receiving Python commands and publishes `ack/<scope>/<target>/<action>` (`{"status": "DONE"}`).
+### 2.3. Agent Pattern: Shell + Decider
 
-### 4.3. Tab 2: Inter-Agent MQTT Flow Visualizer (`tab_mqtt_viz`)
-Dedicated purely to **observability of MQTT traffic between Python agents**, arranged in 5 columns matching the MAS hierarchy:
-1. **Column 1 — Raw Simulator Output:** `raw/#` $\rightarrow$ `node.status` badge + `debug` node.
-2. **Column 2 — Python Perception Layer:** `block/+/machine/+/energy`, `temperature`, `gases`, `block/+/airflow/+`, `block/+/employee/+` $\rightarrow$ `node.status` badge + `debug` node.
-3. **Column 3 — Python Horizontal Layer:** `health/+/verdict` $\rightarrow$ `node.status` badge (`TRUSTED` green, `DEGRADED` yellow, `QUARANTINED`/`DEAD` red) + `debug` node.
-4. **Column 4 — Python Local & Global Decision Agents:** `block/+/machine/+/status`, `block/+/status`, `factory/#` $\rightarrow$ `node.status` badge (`RiskLevel`, `SystemState`, LLM `reasoning` summary) + `debug` node.
-5. **Column 5 — Python Commands, ACKs & Crisis:** `cmd/#`, `ack/#`, `emergency/#` $\rightarrow$ `node.status` badge + `debug` node.
-
-All branches forward messages via `link out` to Tab 3.
-
-### 4.4. Tab 3: Dashboard Data Extractor, Benchmark Tracker & WebSocket Bridge (`tab_bridge`)
-* Aggregates incoming MQTT messages from Tab 2 (`link in`) into a normalized `flow` state snapshot (`sim_clock`, `machines`, `blocks`, `health_verdicts`, `factory_state`, `active_commands`, `psp_brief`, `event_log`, and rolling chart series).
-* **Benchmark Metrics Extractor:** Automatically measures and records key comparison metrics per scenario run:
-  * `time_to_notice_sec` / `time_to_warning_sec` / `time_to_critical_sec` (in `sim_time_sec`)
-  * `first_action_latency_ms` (wall-clock inference/decision latency from threshold breach to `cmd/...` publication)
-  * `false_alarm_count` (specifically tracked during `S3` sensor fault and `S4` planned overload)
-  * `llm_tool_calls_count` & `llm_tokens_per_sec` (in `langgraph` mode)
-* Streams the JSON snapshot at 1 Hz (and on state transitions) via `websocket out` (`/ws/factory`).
-
----
-
-## 5. Stage 2 LangGraph Architecture & Edge-LLM Optimization (RX 6800 16 GB)
-
-To ensure fair comparison with Stage 1 while running smoothly on an **AMD RX 6800 (16 GB VRAM)**:
-
-1. **Same State Graph Topology:** Each `LangGraph*Agent` implements a `StateGraph` whose nodes and conditional edges mirror the exact states of the deterministic specification (`OBSERVATION` $\rightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`), ensuring identical state semantics on MQTT topics.
-2. **Event-Driven Gate (Zero Idle LLM Overhead):**
-   * `LangGraphMachineAgent` and `LangGraphZoneAgent` do **not** invoke Ollama every 1 second when the factory is calm.
-   * A fast Python pre-filter checks if all readings are `< 0.8 * NOTICE` and no `DEGRADED`/`QUARANTINED` verdicts or neighbor alerts exist. If calm, it immediately emits `NORMAL` / `OBSERVATION` in `< 1 ms`.
-   * Once any indicator crosses `0.8 * NOTICE` or a state transition is candidate, the agent enters its LangGraph `StateGraph`.
-3. **Active Sensor & Context Query Tools (`src/agents/langgraph_llm/tools.py`):**
-   * Backed by `InMemoryStateStore` (`src/common/state_store.py`), the LLM can invoke lightweight read tools during its reasoning step:
-     * `get_machine_telemetry_window(block_id, machine_id, seconds=30)`: Retrieves recent filtered trends ($\Delta T/\Delta t$, $O_3$, $CO$, $H_2$, $I_{leak}$) to verify whether an anomaly is rising or stabilizing.
-     * `get_zone_peer_statuses(block_id)`: Checks neighboring machines and zone airflow in the same block (e.g., to distinguish localized cabinet arcing in `SZ-07` from general block heating or cross-machine smoke propagation).
-     * `get_sensor_health_report(block_id, machine_id)`: Inspects `DiagnosticAgent` verdicts (`TRUSTED`, `DEGRADED`, `QUARANTINED`) so the LLM ignores quarantined sensors.
-   * Action tools (`issue_derate_command`, `issue_isolate_command`, `issue_suppress_command`, `issue_containment_command`) are strictly idempotent and bound to the agent's authority level (`A2`/`A3`).
-4. **Edge Model Selection (Ollama + ROCm):**
-   * Primary model: `qwen2.5:7b-instruct-q4_K_M` (~4.7 GB VRAM) or `qwen2.5:3b` (~2.0 GB VRAM) for ultra-low latency (`< 400 ms` per decision turn on RX 6800), using `temperature=0.0` and Pydantic structured outputs (`with_structured_output`).
-
----
-
-## 6. Implementation Plan (Two-Stage Execution Roadmap)
-
-### Stage 1: Pure Python Deterministic System + Node-RED Flow Visualizer & Simulator
-
-#### Phase 1.1: Infrastructure, Node-RED Setup & Declarative Scenarios
-1. Create `docker-compose.yml` (`mosquitto`, `node-red` with `/data/ui` and `/data/scenarios` mounts, `mas-runtime`, and `ollama` profile).
-2. Configure `infra/nodered/settings.js` (`httpStatic: '/data/ui'`, `httpStaticRoot: '/ui/'`).
-3. Create declarative scenario JSON files in `infra/nodered/scenarios/` (`s1_arc_fault.json`, `s2_li_ion.json`, `s3_sensor_fault.json`, `s4_overload.json`) plus `config/factory_topology.yaml` and `config/thresholds.yaml`.
-
-#### Phase 1.2: Node-RED Simulator, MQTT Flow Visualizer & Standalone Web UI
-1. Implement standalone UI files in `infra/nodered/ui/` (`index.html`, `styles.css`, `app.js`) including the live **Benchmark Comparison Panel** (displaying detection times, reaction latency, and false alarm counters).
-2. Build `infra/nodered/flows.json` with:
-   * **Tab 1 (`Environment Simulator`)**: `POST /api/sim`, `file in` scenario loader, 5 Hz physics engine, and `cmd/#` actuator physics listener.
-   * **Tab 2 (`MQTT Inter-Agent Flow Visualizer`)**: Layer-by-layer `mqtt in` subscribers with live `node.status` badges and debug taps.
-   * **Tab 3 (`Dashboard Data Bridge & Web UI`)**: `link in` state & benchmark extractor, 1 Hz `websocket out` (`/ws/factory`), and `GET /factory` static route.
-
-#### Phase 1.3: Python Shared Core, Perception, Horizontal & Deterministic Agents
-1. Implement `src/common/` (`enums.py`, `schemas.py`, `mqtt_client.py`, `state_store.py`, `config_loader.py`).
-2. Implement `BaseAgent` synchronized with `sim/clock` (`sim_time_sec`).
-3. Implement shared deterministic Perception Readers (`Energy`, `Temperature`, `GasPrecursor`, `Airflow`, `WorkerTracker`) and `DiagnosticAgent` ($3\sigma$ quarantine).
-4. Implement Stage 1 deterministic decision agents (`DeterministicMachineAgent`, `DeterministicZoneAgent`, `DeterministicFactoryAgent`, `DeterministicFireSupportAgent`) and Crisis agents (`SuppressionAgent`, `EvacuationAgent`).
-5. Run all 4 scenarios (`S1`–`S4`) in `DECISION_ENGINE=deterministic` mode and record baseline effectiveness and reaction-time metrics.
-
----
-
-### Stage 2: LangGraph Decision Layer Port & Comparative Benchmark
-
-#### Phase 2.1: Edge-LLM Gateway & Sensor Inspection Tools
-1. Configure `ollama` container with ROCm support for AMD RX 6800 and pull lightweight edge models (`qwen2.5:7b-instruct-q4_K_M`, `qwen2.5:3b`).
-2. Implement `src/agents/langgraph_llm/llm_factory.py` (deterministic `temperature=0.0`, Pydantic structured outputs) and `tools.py` (sensor history/neighbor query tools + idempotent MQTT actuation tools).
-
-#### Phase 2.2: LangGraph StateGraph Agents
-1. Implement `LangGraphMachineAgent`, `LangGraphZoneAgent`, `LangGraphFactoryAgent`, and `LangGraphFireSupportAgent` modeling the Stage 1 state graph (`OBSERVATION` $\rightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`) with the Event-Driven Gate.
-2. Stream LLM `reasoning` and tool-call traces to MQTT (`block/<b>/machine/<m>/status`, `block/<b>/status`) so they appear live in Node-RED Tab 2 and the Web UI feed.
-
-#### Phase 2.3: Comparative Evaluation (`Deterministic` vs. `LangGraph`)
-1. Execute identical runs of `S1`–`S4` (plus injected fault tests) in `DECISION_ENGINE=langgraph` mode across `3B` and `7B` edge models.
-2. Compare Stage 1 vs. Stage 2 metrics captured by Node-RED's Benchmark Extractor:
-   * **Effectiveness:** True positive rate on `S1`/`S2`, false positive suppression on `S3` (sensor fault) and `S4` (planned overload), and appropriateness of selected actions (`derate`, `isolate`, `suppress`, `containment`).
-   * **Reaction Time:** Simulation time to state transition (`sim_time_sec`) and wall-clock inference latency (`ms`).
-
----
-
-## 7. Implementation Best Practices
-
-* **Zero Decision Logic in Node-RED:** Never implement threshold comparisons, sensor voting, state machines, or safety interlocks inside Node-RED `function` nodes. Node-RED is strictly a simulator, MQTT traffic visualizer, and dashboard data bridge.
-* **Simulation Clock Synchronization (`sim/clock`):** All time windows in Python Reader Agents ($\Delta T/\Delta t$) and FSM/LangGraph timers (`60s` CRITICAL escalation, `30s` A4 operator countdown) must rely on `sim_time_sec` published by Node-RED rather than wall-clock `time.time()`, while wall-clock timestamps are logged separately to measure LLM inference latency.
-* **Clean Layer Separation:** Higher-layer Python agents (`MachineAgent`, `ZoneAgent`) never subscribe to `raw/...` topics; they consume only filtered 1 Hz streams published by Python Reader Agents (and query `InMemoryStateStore` via LangGraph tools in Stage 2).
-* **Edge VRAM Discipline (RX 6800 16 GB):** Instantiate a single shared `ChatOllama` client configuration across agents (`keep_alive="10m"`, `num_ctx=4096`) to prevent model reloading thrashing and keep VRAM usage well below 8 GB.
-## 2. System Architecture and Communication Topology
-### 2.1. Infrastructure Components (Docker Compose)
-
-1. **`mosquitto`**: MQTT Broker (port `1883`, WebSockets `9001`) serving as an Event Bus for all layers.
-2. **`node-red`**: Visualization layer (Live Dashboard), scenario control panel (triggering scenarios S1-S4 from JSON files, simulating operator objection A4), and event logging.
-3. **`ollama`**: Local LLM server with GPU support (port `11434`).
-4. **`simulator`**: Physics engine and JSON scenario player. Publishes **high-frequency raw readings** (e.g., 5-10 Hz) to `raw/...` topics, responds to `cmd/...` commands, and manages worker state.
-5. **`mas-runtime`**: Main process launching the complete agent class hierarchy (Perception, Horizontal, Local, Global, and Crisis Layers).
-
-### 2.2. Agent Class Hierarchy (Full Separation of Concerns)
-All layers are implemented as explicit, separate classes inheriting from `BaseAgent`:
-
-  * **Perception Layer (Reader Agents — shared deterministic DSP base):**
-  Receive the high-frequency raw stream (`raw/block/<b>/...`) from the simulator, perform noise filtering, windowed averaging, feature extraction (e.g., $\Delta T/\Delta t$, phase asymmetry), and publish normalized data at a lower frequency (1 Hz) along with their own `heartbeat` and `link`.
-    * `EnergyReaderAgent`: Processes raw samples $I_1, I_2, I_3, U_1, U_2, U_3$, calculates `phase_asymmetry`, `i_leak`, detects `arc_flag`.
-    * `TemperatureReaderAgent`: Buffers temperature samples, filters impulse noise, calculates `t_max`, `t_avg`, and the gradient `dT_dt` ($^\circ\text{C/min}$).
-    * `GasPrecursorReaderAgent`: Aggregates $CO, CO_2, O_3, H_2$ readings and `smoke_obscuration`.
-    * `AirflowReaderAgent`: Processes ventilation data (`v_air`, `direction`, `hvac_mode`).
-    * `WorkerTrackerAgent`: Aggregates raw zone presence events (`occupancy_count`) and `man_down_flag` flags.
-  * **Horizontal Layer:**
-    * `DiagnosticAgent`: Monitors `heartbeat`, `rssi`, and neighbor deviations ($>3\sigma$). Issues verdicts (`TRUSTED`, `DEGRADED`, `QUARANTINED`, `DEAD`) and calculates `substitute_value`.
-  * **Local Layer (Available in `Deterministic*` and `LangGraph*` variants):**
-    * `DeterministicMachineAgent` / `LangGraphMachineAgent`: Aggregates processed data from reader agents for a given machine (accounting for diagnostic verdicts), assesses `risk_level`, and classifies the fire (`FireClass`).
-    * `DeterministicZoneAgent` / `LangGraphZoneAgent`: Aggregates machine statuses, airflow, and human presence. Manages zone state (`OBSERVATION`, `PREVENTION`, `ESCALATION`), issues A2 commands (`derate`, `isolate`, `containment`), and orders A3 (`suppress`).
-  * **Global and Crisis Layers (Available in `Deterministic*` and `LangGraph*` variants):**
-    * `DeterministicFactoryAgent` / `LangGraphFactoryAgent`: Aggregates zone states, manages global factory state, coordinates escalation and the A4 procedure (30s countdown for operator reaction).
-    * `SuppressionAgent`: Handles confirmation logic and reporting of extinguishing system states (`READY`, `DISCHARGED`).
-    * `EvacuationAgent`: Determines zones to avoid (`avoid_zones`), counts evacuated personnel, and detects `man_down_flag`.
-    * `DeterministicFireSupportAgent` / `LangGraphFireSupportAgent`: Generates the PSP package (`factory/brief/<incident-id>`).
-
-## 3. Project Directory Structure
+Every decision agent consists of an engine-independent **shell** and a swappable **decider**.
 
 ```text
-fire-prevention-mas/
-├── docker-compose.yml              # Orchestration: Mosquitto, Node-RED, Ollama, Simulator, MAS
-├── pyproject.toml                  # Python dependencies (langgraph, langchain-ollama, paho-mqtt, pydantic, numpy)
-├── .env.example                    # Configuration (MQTT_HOST, DECISION_ENGINE, OLLAMA_MODEL)
-├── README.md                       # Setup and testing instructions
-│
-├── infra/                          # Infrastructure configuration
-│   ├── mosquitto/
-│   │   └── mosquitto.conf          # Broker configuration (allow_anonymous true, websockets)
-│   └── nodered/
-│       ├── flows.json              # Ready Node-RED flow: Dashboard + Scenario Trigger
-│       └── settings.js
-│
-├── config/                         # Declarative factory, threshold, and scenario configuration
-│   ├── factory_topology.yaml       # Definition of blocks (B1, B2), machines (SZ-07, R-12, M1, M3), sensor neighborhoods
-│   ├── thresholds.yaml             # NOTICE, WARNING, CRITICAL thresholds (matching section 3.3.2 of doc)
-│   └── scenarios/                  # Declarative scenario definitions in JSON (instead of hardcoding in Python)
-│       ├── s1_arc_fault.json       # Arc fault in cabinet SZ-07 (Block B1) -> handled locally
-│       ├── s2_li_ion.json          # Cell thermal runaway in R-12 (Block B2) -> escalation and PSP
-│       ├── s3_sensor_fault.json    # Drift and spikes of T1 sensor on machine M1 -> A1 quarantine
-│       └── s4_overload.json        # Planned overload vs M3 winding damage -> 70% derating
-│
-├── src/
-│   ├── common/                     # Shared models and utilities
-│   │   ├── __init__.py
-│   │   ├── schemas.py              # Pydantic v2 models for raw readings and MQTT messages
-│   │   ├── enums.py                # RiskLevel, SystemState, FireClass, HealthVerdict, AuthorityLevel
-│   │   ├── mqtt_client.py          # Asynchronous MQTT wrapper with UUIDv7 support
-│   │   └── config_loader.py        # Loading YAML, scenario JSONs, and environment variables
-│   │
-│   ├── simulator/                  # Universal simulation engine driven by JSON files
-│   │   ├── __init__.py
-│   │   ├── engine.py               # Main simulation loop (publishes raw/... data at high frequency)
-│   │   ├── scenario_player.py      # Time trajectory interpolator from config/scenarios/*.json files
-│   │   ├── actuator_effects.py     # Physical modifiers upon receiving cmd (derate, isolate, suppress)
-│   │   └── workers.py              # Simplified worker model (count in zone + random man_down)
-│   │
-│   ├── agents/                     # Agent class hierarchy
-│   │   ├── base_agent.py           # Base class BaseAgent (lifecycle, MQTT subscriptions, event queue)
-│   │   │
-│   │   ├── perception/             # PERCEPTION LAYER (Reader Agents - raw/... stream aggregation)
-│   │   │   ├── __init__.py
-│   │   │   ├── base_reader.py      # Common time window logic, noise filtering, and heartbeat
-│   │   │   ├── energy_agent.py     # EnergyReaderAgent class
-│   │   │   ├── temperature_agent.py# TemperatureReaderAgent class (calculating dT/dt)
-│   │   │   ├── gas_agent.py        # GasPrecursorReaderAgent class
-│   │   │   ├── airflow_agent.py    # AirflowReaderAgent class
-│   │   │   └── worker_agent.py     # WorkerTrackerAgent class
-│   │   │
-│   │   ├── horizontal/             # HORIZONTAL LAYER
-│   │   │   ├── __init__.py
-│   │   │   └── diagnostic_agent.py # DiagnosticAgent class (3-sigma statistics, quarantine, substitute values)
-│   │   │
-│   │   ├── deterministic/          # APPROACH 1: Deterministic Agent Classes (FSM)
-│   │   │   ├── __init__.py
-│   │   │   ├── machine_agent.py    # DeterministicMachineAgent class
-│   │   │   ├── zone_agent.py       # DeterministicZoneAgent class
-│   │   │   ├── factory_agent.py    # DeterministicFactoryAgent class
-│   │   │   └── fire_support_agent.py # DeterministicFireSupportAgent class
-│   │   │
-│   │   ├── langgraph_llm/          # APPROACH 2: LLM Agent Classes (LangGraph + Ollama)
-│   │   │   ├── __init__.py
-│   │   │   ├── llm_factory.py      # ChatOllama configuration (Structured Outputs / Tool Calling)
-│   │   │   ├── tools.py            # LangChain tools publishing MQTT commands (cmd/...)
-│   │   │   ├── prompts.py          # System prompt templates for individual agents
-│   │   │   ├── machine_agent.py    # LangGraphMachineAgent class (with internal StateGraph)
-│   │   │   ├── zone_agent.py       # LangGraphZoneAgent class (with internal StateGraph + ToolNode)
-│   │   │   ├── factory_agent.py    # LangGraphFactoryAgent class (with internal StateGraph)
-│   │   │   └── fire_support_agent.py # LangGraphFireSupportAgent class (PSP report generation)
-│   │   │
-│   │   └── crisis/                 # Shared crisis agent execution classes
-│   │       ├── __init__.py
-│   │       ├── suppression_agent.py# SuppressionAgent class
-│   │       └── evacuation_agent.py # EvacuationAgent class
-│   │
-│   └── main.py                     # Agent registry instantiating the system per DECISION_ENGINE
-│
-└── tests/                          # Unit and integration tests
-    ├── test_schemas.py
-    ├── test_perception_agents.py
-    ├── test_scenario_player.py
-    └── test_agents_e2e.py
+MQTT in ─► Shell: validate ─► AgentMemory (ring buffers, 600 s sim)
+                 ─► trigger policy ─► build Context (features, timers, state)
+                 ─► Decider.decide(context, memory_view) ─► Proposal
+                 ─► Guards (§5.9) ─► apply state, publish status / commands / trace
 ```
 
-## 4. Declarative Scenario Format (`config/scenarios/*.json`)
+* The **shell** owns subscriptions, memory, feature extraction, timers, domain state (e.g. zone `system_state`), incidents, the trigger policy, guards, idempotency and publishing. There is one shell class per agent type and it is the same in both stages.
+* The **decider** implements `async def decide(ctx: XContext, mem: MemoryView) -> DecisionResult[XProposal]` (`proposal` plus a `meta` dict for the trace). The deterministic decider is a pure function of the context. The LangGraph decider invokes a compiled graph (§7).
+* The shell puts everything the rules need into the context (state, timers, episode aggregates). Deterministic deciders SHOULD use only `ctx`, so every recorded decision can be replayed from the trace alone (§9.3). `MemoryView` exists for the LLM tools (§7.4) and is equally available to both deciders.
+* **Information parity (MUST).** Both deciders of an agent receive the same `XContext` type and the same read-only `MemoryView`. LLM tools MAY read only the `MemoryView` (§7.4). No decider may read MQTT directly, global state, simulator ground truth or another agent's memory.
+* **Same triggers (MUST).** The trigger policy (§5.3.1, §5.4.1, §5.5.1) is part of the shell and is identical for both engines. This includes the "calm shortcut", which skips the decider when nothing is happening.
+* **One decision in flight per agent.** Triggers that arrive while a decision is running are coalesced (latest wins). When a decision returns, the shell re-validates it against the current state before applying it.
+* A decider MAY raise `DecisionError` (e.g. LLM timeout). The shell then keeps the previous state, issues no commands and records the failure in the trace (§7.6).
 
-Instead of hardcoding the logic of each scenario in Python code, the simulator loads JSON files defining:
-  1. Initial conditions of machines and zones.
-  2. Parameter trajectories as keyframes (with linear/exponential interpolation and Gaussian noise).
-  3. Discrete events (e.g., injecting an electrical arc `arc_flag`, sensor failure, planned `overload`).
-  4. Physical reaction rules to agent actions (e.g., whether `suppress` successfully extinguishes the fire, or whether cell *thermal runaway* occurs).
+### 2.4. Time Model
 
-### Example structure of `config/scenarios/s1_arc_fault.json`:
+* **Simulation time** `sim_time` (float seconds since scenario start) is the only time used by logic. Wall-clock time is used only to measure latency.
+* The simulator advances in fixed steps of `dt = 0.5 s` of simulation time. After each step it sleeps `dt / SIM_SPEED` seconds of wall-clock time.
+* `SIM_SPEED` ∈ [0.05, 20], default `1.0`.
+  * `SIM_SPEED > 1` fast-forwards. Used for deterministic runs and tests.
+  * `SIM_SPEED < 1` is **time dilation** for LLM runs. It gives the LLM more wall-clock time per simulated second and so emulates hardware that is `1 / SIM_SPEED` times faster. Every report MUST state `SIM_SPEED` and this emulated speed-up factor.
+* The simulator publishes `sim/clock` every 1 s of simulation time. Every message envelope carries `sim_time` ([MQTT_CONTRACTS.md](MQTT_CONTRACTS.md) §2). Agents take `now` from the latest `sim/clock` and evaluate timers on every clock tick.
+* All windows (filters, T/t, holds, timeouts) are defined in simulation seconds. They MUST NOT be defined as sample counts.
+* Each decision trace records `sim_time_triggered`, `sim_time_applied` and `wall_ms`. The decision latency in simulation time is `sim_time_applied - sim_time_triggered`.
 
-```json
-{
-  "scenario_id": "S1",
-  "name": "Arc fault in control cabinet SZ-07",
-  "description": "Rise of O3, CO, and leakage current before smoke appears. Handled locally.",
-  "duration_sec": 300,
-  "sample_rate_hz": 5,
-  "initial_state": {
-    "blocks": {
-      "B1": { "occupancy": 3, "airflow_v": 1.2 },
-      "B2": { "occupancy": 1, "airflow_v": 1.5 }
-    },
-    "machines": {
-      "B1.SZ-07": {
-        "duty_state": "running",
-        "t_base": 38.0,
-        "i_base": [15.0, 15.1, 14.9],
-        "u_base": [230.0, 231.0, 229.0],
-        "i_leak": 4.0,
-        "o3": 20.0,
-        "co": 3.0,
-        "h2": 0.0,
-        "smoke": 0.0
-      }
-    }
-  },
-  "trajectories": [
-    {
-      "target": "B1.SZ-07",
-      "parameter": "o3",
-      "noise_std": 3.5,
-      "keyframes": [
-        { "t": 0, "value": 20.0 },
-        { "t": 60, "value": 85.0 },
-        { "t": 90, "value": 145.0 },
-        { "t": 135, "value": 205.0 }
-      ]
-    },
-    {
-      "target": "B1.SZ-07",
-      "parameter": "co",
-      "noise_std": 0.8,
-      "keyframes": [
-        { "t": 0, "value": 3.0 },
-        { "t": 90, "value": 18.0 },
-        { "t": 135, "value": 38.0 }
-      ]
-    },
-    {
-      "target": "B1.SZ-07",
-      "parameter": "t_base",
-      "noise_std": 0.3,
-      "keyframes": [
-        { "t": 0, "value": 38.0 },
-        { "t": 90, "value": 48.0 },
-        { "t": 135, "value": 61.0 }
-      ]
-    },
-    {
-      "target": "B1.SZ-07",
-      "parameter": "i_leak",
-      "noise_std": 0.5,
-      "keyframes": [
-        { "t": 0, "value": 4.0 },
-        { "t": 110, "value": 12.0 },
-        { "t": 135, "value": 42.0 }
-      ]
-    }
-  ],
-  "discrete_events": [
-    { "t": 135, "target": "B1.SZ-07", "set": { "arc_flag": true } }
-  ],
-  "actuator_responses": {
-    "B1.SZ-07": {
-      "on_derate": { "heat_generation_factor": 0.6, "gas_rate_factor": 0.7 },
-      "on_isolate": { "i_base": [0.0, 0.0, 0.0], "i_leak": 0.0, "arc_flag": false },
-      "on_suppress": {
-        "extinguishes": true,
-        "decay_time_sec": 30,
-        "target_values": { "o3": 25.0, "co": 4.0, "t_base": 35.0 }
-      }
-    }
-  }
-}
+**Run lifecycle.**
+* A run starts with `sim/control` `load` (+ `start`). `load` MAY carry a `run_id`; the bench always sends one (format of MQTT_CONTRACTS §1). Without it the simulator generates `<scenario>-<seed>-<yyyymmddThhmmss>`.
+* While no scenario is running, the simulator publishes `sim/clock` with `state = idle`, `run_id = ""` and `sim_time = 0` every 1 s (wall). Clients (dashboard) can always read the current clock.
+* Every Python service (runtime, recorder) MUST reset all run state when it sees a new `run_id` on `sim/clock`: the runtime rebuilds all agents from the topology (memory, timers, incidents, latches, verdicts), the recorder opens a new file.
+* **Readiness:** after subscribing, the runtime and the recorder publish `sim/ready` (`component`, `run_id`) and repeat it every 1 s (wall) until their run is running. The simulator started with `--autostart --wait-for recorder,runtime` starts the scenario only after it has received `sim/ready` from every listed component (timeout 30 s wall → exit with an error). Without `--autostart` the simulator starts on `sim/control start`.
+
+## 3. Factory Model
+
+### 3.1. Blocks and Machines
+
+| Block | Name | Default occupancy | Hazmat inventory | Neighbors |
+|---|---|---|---|---|
+| `B1` | Production hall | 3 | — | `B2` |
+| `B2` | Li-ion storage | 1 | Li-ion cells, N2 cylinders | `B1` |
+
+| Machine | Block | Class | Suppression agent | Used in |
+|---|---|---|---|---|
+| `SZ-07` | `B1` | `cabinet` | `N2` | S1 |
+| `M1` | `B1` | `motor` | `N2` | S3 |
+| `M3` | `B1` | `motor` | `WATER_MIST` | S4 |
+| `R-12` | `B2` | `battery_rack` | `WATER_MIST` | S2 |
+| `R-13` | `B2` | `battery_rack` | `WATER_MIST` | neighbor of R-12 |
+
+The machine class selects the threshold profile (§5.10).
+
+### 3.2. Sensor Nodes and Redundancy
+
+Each sensor is a simulated wireless node with its own id, heartbeat and link quality. Node id format: `<block>.<machine>.<sensor>` or `<block>.zone.<sensor>`, e.g. `B1.M1.T1`, `B2.zone.ZG1`.
+
+| Scope | Node | Kind | Measures |
+|---|---|---|---|
+| Every machine | `T1`, `T2`, `T3` | `temperature` | body temperature [°C] (three redundant sensors) |
+| Every machine | `G1` | `gas` | `co` [ppm], `co2` [ppm], `o3` [ppb], `h2` [ppm], `smoke` [%/m] |
+| Every machine | `E1` | `energy` | `i[3]` [A], `u[3]` [V], `i_leak` [mA], `arc` [bool], `duty_state` |
+| Every block | `ZG1`, `ZG2` | `zone_gas` | `co` [ppm], `h2` [ppm], `smoke` [%/m] in the zone air |
+| Every block | `AF1`, `AF2` | `airflow` | `v_air` [m/s], `direction` [°] |
+
+Redundant sensors replace the parts of the concept that are not implemented (thermal cameras, CV):
+
+* **Neighbor groups** for diagnostics (§5.2): `T1–T3` of one machine. A group needs at least 3 members to attribute a deviation to one sensor. Pairs (`ZG1–ZG2`, `AF1–AF2`) are checked only for heartbeat, link and physical range.
+* **Confirmation sources** for the "2 of N" rule (micro-suppression, §5.4). A source is active for a machine when:
+
+| Source | Active when (only TRUSTED or DEGRADED sensors count; substitute values never count) |
+|---|---|
+| `electrical` | `arc_flag` seen in the last 10 s, or `i_leak` ≥ WARNING |
+| `machine_gas` | `co` or `o3` or `smoke` ≥ WARNING, or `h2` ≥ NOTICE |
+| `machine_thermal` | `t_max_confirmed` ≥ WARNING or `dT_dt_confirmed` ≥ WARNING (at least two temperature sensors agree, §5.3) |
+| `zone_gas` | any zone sensor `co` or `h2` ≥ zone NOTICE |
+| `zone_smoke` | any zone sensor `smoke` ≥ zone NOTICE |
+
+A machine's CRITICAL state is **confirmed** when at least 2 different sources are active. Zone sources are shared by all machines of the block. Sources are computed by the shells (machine sources by `MachineAgent`, zone sources by `ZoneAgent`), so they are identical for both engines. Sources always use the base class thresholds (no overload adaptation). The `electrical` window is `sources.arc_recent_s` (10 s).
+
+### 3.3. Topology File
+Blocks, machines, sensor sets and suppression units are defined in `config/factory_topology.yaml` (format and default content: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §2). `runtime` instantiates all agents from this file and the simulator creates all sensor nodes from it (§10). Adding a machine or block MUST NOT require code changes.
+
+## 4. MQTT Contracts
+
+The full reference (conventions, envelope, topic catalog, enumerations, payloads) is in [MQTT_CONTRACTS.md](MQTT_CONTRACTS.md). Summary of the rules that matter for the design:
+
+* Agents communicate only through MQTT. Every payload is a Pydantic v2 model and starts with a common envelope that carries `sim_time` and `run_id`.
+* No retained messages, so every run starts from a clean state.
+* Topic namespace:
+
+| Prefix | Content |
+|---|---|
+| `sim/`, `operator/` | Simulation clock, control and readiness, ground truth (recorder only), human operator actions |
+| `raw/` | Raw sensor samples from the simulator |
+| `health/<node>/` | Heartbeat, link quality, diagnostic verdicts |
+| `block/<b>/...` | Reader outputs, machine and zone statuses |
+| `factory/` | Factory status, emergency state, A4 requests, fire-brigade briefs |
+| `cmd/`, `ack/`, `act/` | Commands, acknowledgements, suppression actuation |
+| `emergency/` | Crisis agent reports |
+| `trace/<agent_id>` | Decision traces with the full decision context |
+
+* Status payloads mark which fields come from the decider and which from the shell (MQTT_CONTRACTS.md §5). For the same context, only decider fields may differ between the two engines.
+
+## 5. Agent Logic (Normative)
+
+All parameters below come from `config/rules.yaml` (§5.10). "Valid" input means a sensor with verdict `TRUSTED` or `DEGRADED` and a non-null value.
+
+### 5.1. Reader Agents (shared)
+Common behavior for every reader:
+1. On each raw sample, check the physical range (`plausible_range`). Out-of-range samples are dropped and counted.
+2. Keep accepted samples per sensor for the last 120 s (sim).
+3. Publish every 1 s (sim). Per sensor: `value` = median of accepted samples from the last `median_window_s` (3 s); if there is none, the last accepted value if it is at most `stale_after_s` (5 s) old; otherwise `null`. Also `out_of_range_30s` = number of dropped samples in the last `out_of_range_window_s` (30 s). Reader payloads carry `quality = 1.0`; trust is expressed by the Diagnostic Agent's verdicts.
+
+Additional per-reader processing:
+
+| Reader | Additional outputs |
+|---|---|
+| Temperature | `dT_dt` per sensor = least-squares slope of accepted samples over the last 60 s, in °C/min; `null` if the samples span less than 20 s. |
+| Energy | `i_rms[3]`, `u_rms[3]` = per-phase medians. `phase_asymmetry` = (max(i) − min(i)) / mean(i) × 100 if mean(i) ≥ 1 A, else 0. `arc_flag` = true if any raw sample in the last 1 s had `arc = true`. `duty_state` = latest value. |
+| Gas (machine and zone) | per-field medians. |
+| Airflow | per-sensor medians; `hvac_mode` = latest value reported by the simulator. |
+| WorkerTracker | passes through the latest `occupancy`, `at_assembly`, `man_down_ids[]`. |
+
+### 5.2. DiagnosticAgent (shared)
+Keeps one verdict per sensor node. Rules are evaluated every 1 s (sim). Priority: `DEAD` > `QUARANTINED` > `DEGRADED` > `TRUSTED`.
+
+| Verdict | Enter when | Leave when |
+|---|---|---|
+| `DEAD` | No heartbeat for `heartbeat_period_s × dead_after_missed` (15 s). | Heartbeats resume for 10 s → re-evaluate. |
+| `QUARANTINED` | Neighbor groups (≥ 3 members, ≥ 2 valid neighbors): \|x − median(valid neighbors)\| > `quarantine_deviation_sigma × sigma` (6 °C) for `quarantine_hold_s` (5 s). Any node: `out_of_range_30s` ≥ 3. | Only `operator/reset` with this node as target (models service or recalibration). |
+| `DEGRADED` | `rssi_dbm` < −85, or `packet_loss_pct` > 10, or `battery_pct` < 15, or (neighbor groups) deviation > `degraded_deviation_sigma × sigma` (2 °C) for `degraded_hold_s` (60 s). | All conditions clear for `recovery_hold_s` (60 s). |
+| `TRUSTED` | Default. | — |
+
+* `quality`: `TRUSTED` 1.0, `DEGRADED` 0.5, `QUARANTINED` and `DEAD` 0.0.
+* `substitute_value` (temperature nodes only, when `QUARANTINED` or `DEAD`) = mean of valid neighbors; `substitute_sources[]` lists them. Other kinds get no substitute (`null`).
+* Publish on change and every 10 s. `reason` is a short text, e.g. `"deviation 7.4 °C from neighbors for 5 s"`.
+
+### 5.3. MachineAgent
+
+#### 5.3.1. Shell: Trigger Policy, Features, Context
+* **Triggers:** every reader update for the machine (1 Hz), verdict changes of its nodes, acks for the machine.
+* **Calm shortcut** (decider skipped, publish `NORMAL`): published level is `NORMAL`, `arc_flag` is false, no verdict of the machine's nodes changed in the last `calm.verdict_quiet_s` (30 s), and every available indicator is below `calm.ratio × NOTICE` (0.8) of the base class thresholds.
+* **Features** (computed by the shell):
+  * Temperature: valid sensors as defined above. `t_max` = max of valid values and substitute values. `t_max_confirmed` = second-highest valid value (requires ≥ 2 valid sensors, else `null`). `dT_dt_max` and `dT_dt_confirmed` analogously.
+  * Gas and energy: values of `G1` and `E1` if valid, else `null`. Null features are not evaluated and the node appears in `degraded_inputs[]`.
+* **Context** `MachineContext`: `machine_id`, `machine_class`, `sim_time`, `features`, all rule parameters the decider uses (`machine_classes[class]`, `machine_indicators`, `critical`, `overload` from `rules.yaml`), per-node verdicts and quality, `published_level`, `level_since`, `warning_episode_start` (start of the current continuous period with published level ≥ WARNING, else `null`), `warning_episode_e_max` (max of `e` over that period, see §5.3.2), `isolation_state`, `derate_percent`, `suppression_state`.
+* **MemoryView**: feature snapshots (1 Hz) and published levels for the last 600 s.
+* **Hysteresis (shell, both engines):** an increase of the proposed level is published immediately. A decrease is published only after the decider has proposed a lower level continuously for `hysteresis_s` (30 s); then the latest proposal is published.
+* **`exceedance(features)`** (shared helper in `firesafety.common.rules`): max over indicators of value / reference, where the reference is the base class WARNING threshold (`h2` uses the CRITICAL value 50; no overload adaptation).
+* **`risk_score`** (shell): `score = round(60 × exceedance)`, capped at 84 below CRITICAL and raised to at least 85 at CRITICAL, clamped to 0–100.
+* **`machine_sources[]`** (shell): `electrical`, `machine_gas`, `machine_thermal` per §3.2.
+* **Isolation state** (shell): from acks of the machine's own commands (`derate`, `isolate`, `reset`) and from `ack/cmd/block/<b>/utilities/cutoff` (DONE → every machine of the block is `ISOLATED`).
+* **`quality`** of `MachineStatus` (shell): minimum `quality` of the verdicts of the nodes that delivered features (a node without a verdict yet counts as 1.0). `ZoneStatus.quality` is the minimum over its machines and valid zone sensors.
+
+#### 5.3.2. Deterministic Decider
+`MachineProposal`: `risk_level`, `fire_class_hint`, `notice_groups[]`, `warning_groups[]`, `critical_reasons[]`, `reason`.
+
+Indicator groups (each group counts once): `thermal` (`t_max`, `dT_dt_max`), `o3`, `co`, `h2`, `smoke`, `leak` (`i_leak`), `asymmetry` (`phase_asymmetry`).
+
+```text
+th = thresholds of the machine class
+if duty_state == overload and (phase_asymmetry is null or phase_asymmetry < th.asymmetry.notice):
+    th.t_max.notice  += overload.t_max_offset;  th.t_max.warning += overload.t_max_offset
+    th.dT_dt.notice  *= overload.dT_dt_factor;  th.dT_dt.warning *= overload.dT_dt_factor
+notice_groups   = groups with any feature >= its NOTICE threshold
+warning_groups  = groups with any feature >= its WARNING threshold   (h2 has no WARNING)
+critical_reasons = ["arc"            if arc_flag]
+                 + ["h2"             if h2 > critical.h2]
+                 + ["thermal"        if t_max_confirmed > critical.t_max_confirmed]
+
+if critical_reasons:                      level = CRITICAL
+elif len(warning_groups) >= 2:
+    level = WARNING
+    e_now = exceedance(features)      # shared helper, also used by the shell for risk_score and warning_episode_e_max
+    if ctx.warning_episode_start is not None
+       and now - ctx.warning_episode_start >= critical.warning_no_improvement_s
+       and e_now >= critical.improvement_ratio * ctx.warning_episode_e_max:
+        level = CRITICAL; critical_reasons = ["warning_no_improvement"]
+elif notice_groups or warning_groups:     level = NOTICE   # one indicator never gives more than NOTICE
+else:                                     level = NORMAL
+
+fire_class_hint = LI_ION      if class == battery_rack and h2 >= th.h2.notice
+                  ELECTRICAL  elif arc_flag or i_leak >= th.i_leak.notice or o3 >= th.o3.notice
+                  A           elif smoke >= th.smoke.notice or co >= th.co.notice
+                  null        otherwise
 ```
 
-*(Similarly, files `s2_li_ion.json` with `"extinguishes": false` for simulating uncontrolled cell decay, `s3_sensor_fault.json` with single sensor `T1` drift injection, and `s4_overload.json` with `duty_state` change to `overload` are created.)*
+### 5.4. ZoneAgent
 
-## 5. Data Contracts and MQTT Stream Flow (`src/common/schemas.py`)
+#### 5.4.1. Shell: Trigger Policy, Context, Timers
+* **Triggers:** machine status updates, zone gas and airflow updates, every `sim/clock` tick while `system_state` ≠ `OBSERVATION`, acks, `factory/emergency` changes.
+* **Calm shortcut:** `system_state == OBSERVATION` and `zone_risk` ≤ `NOTICE` → decider skipped, state unchanged.
+* **Operator reset** (`operator/reset` with the block as target) is handled by the shell only: send `cmd/.../reset` to every `DERATED` or `ISOLATED` machine of the block, set HVAC to `normal`, close the incident, set `OBSERVATION`.
+* **Incident:** opened by the shell when the state leaves `OBSERVATION` (`INC-<block>-<n>`), closed on return to `OBSERVATION`.
+* **Timers** (shell): `zone_risk_le_notice_since`, `critical_since[m]`, `first_response_at[m]` (time of the first `isolate` or `suppress` for machine m in the incident).
+* **Context** `ZoneContext`: `block_id`, `sim_time`, `system_state`, `state_since`, `incident_id`, per machine (`risk_level`, `level_since`, `fire_class_hint`, `isolation_state`, `derate_percent`, `suppression_state`, `discharges_left`, `confirmation` sources), zone sensor values and level, `zone_risk`, timers, `occupancy`, `man_down_ids`, `hvac_mode`, `actions` of the incident with results (pending, DONE, REJECTED, FAILED), `suppression_authority`, and the rule parameters `zone`, `zone_indicators` from `rules.yaml`.
 
-The system separates the raw measurement stream from the simulator (`raw/...`) from processed agent messages compliant with the Data Dictionary:
+#### 5.4.2. Zone Sensor Level and Zone Risk (shell)
+Zone features `co`, `h2`, `smoke` = max over valid zone sensors. Zone sensor level: ≥ 2 groups ≥ zone WARNING → `WARNING`; ≥ 1 group ≥ zone NOTICE → `NOTICE`; else `NORMAL`. Zone sensors alone never produce `CRITICAL`. `zone_risk` = max(published machine levels, zone sensor level).
 
-1. **High-frequency raw stream (Simulator $\rightarrow$ Reader Agents, 5-10 Hz):**
-   * `raw/block/<b>/machine/<m>/sensors`: raw physical samples (`raw_i: list[float]`, `raw_u: list[float]`, `raw_i_leak: float`, `raw_arc: bool`, `raw_temps: dict[str, float]` e.g., `{"T1": 45.1, "T2": 44.9, "T3": 45.0}`, `raw_gases: dict[str, float]`, `duty_state: str`).
-   * `raw/block/<b>/zone/sensors`: raw zone sensors (`co_zone`, `smoke_zone`, `v_air`, `direction`, `workers_present: list[str]`, `worker_fallen_id: Optional[str]`).
+#### 5.4.3. Deterministic Decider (FSM)
+`ZoneProposal`: `next_state`, `commands[]`, `reason`. Commands are typed (no free-form `params`): `ZoneCommand {action: "derate" | "isolate" | "suppress" | "hvac_mode", machine_id: str | null, percent: int | null, mode: HvacMode | null}`.
 
-2. **Perception Layer (Reader Agents $\rightarrow$ Machine/Zone/Diagnostic Agents, 1 Hz):**
-   * `block/<b>/machine/<m>/energy` (`EnergyReaderAgent`)
-   * `block/<b>/machine/<m>/temperature` (`TemperatureReaderAgent` — contains calculated `dT_dt`)
-   * `block/<b>/machine/<m>/gases` (`GasPrecursorReaderAgent`)
-   * `block/<b>/airflow/<airflow-id>` (`AirflowReaderAgent`)
-   * `block/<b>/employee/<employee-id>` (`WorkerTrackerAgent`)
-   * `health/<node>/heartbeat` and `health/<node>/link` (emitted by every Reader Agent)
+`issued(action, target)` is true when the incident's `actions` list contains that command as pending or `DONE`. Machine `isolation_state` and `derate_percent` come from `MachineStatus`; `hvac_mode` comes from the zone's own HVAC acks.
 
-3. **Horizontal Layer (`DiagnosticAgent` $\rightarrow$ `MachineAgent`, `ZoneAgent`):**
-   * `health/<node>/verdict`: `verdict` (`TRUSTED`, `DEGRADED`, `QUARANTINED`, `DEAD`), `substitute_value`, `reason`.
+```text
+state = ctx.system_state; cmds = []; entered_now = False
+if state == OBSERVATION:
+    if zone_risk >= WARNING: state = PREVENTION; entered_now = True   # PREVENTION actions in the same step
+    else: return (OBSERVATION, [])
+if state == PREVENTION:
+    for m in machines (sorted by id):
+        if m.risk_level == WARNING  and m.isolation_state == ENERGIZED and not issued(derate, m):
+            cmds += derate(m, zone.derate_percent)                                                             # A2
+        if m.risk_level == CRITICAL and m.isolation_state != ISOLATED and not issued(isolate, m):
+            cmds += isolate(m)                                                                                 # A2
+        if m.risk_level == CRITICAL and len(m.confirmation) >= 2
+           and m.discharges_left > 0 and not issued(suppress, m):  cmds += suppress(m)                          # A3
+    if zone_risk >= WARNING and zone_sensor_level >= NOTICE and hvac_mode != containment
+           and not issued(hvac_mode containment):
+        cmds += hvac_mode(containment)                                                                         # A2
+    if entered_now: return (state, cmds)        # no escalation checks in the entry step (G3)
+    if any m with m.risk_level == CRITICAL and first_response_at[m] set
+           and now - first_response_at[m] >= zone.escalate_unresolved_critical_s:       state = ESCALATION
+    elif man_down_ids and zone_risk >= WARNING:                                        state = ESCALATION
+    elif zone_risk_le_notice_since set and now - zone_risk_le_notice_since >= zone.return_to_observation_s:
+        state = OBSERVATION
+        if hvac_mode == containment: cmds += hvac_mode(normal)
+if state == ESCALATION:
+    pass    # the zone keeps monitoring; the factory controls suppression; exit only by operator reset
+return (state, cmds)
+```
 
-4. **Local, Global, Command, and Crisis Layers (per Data Dictionary):**
-   * `block/<b>/machine/<m>/status`
-   * `block/<b>/status`
-   * `factory/status`, `factory/emergency`, `factory/brief/<incident-id>`
-   * `cmd/<scope>/<target>/<action>` and `ack/<scope>/<target>/<action>`
-   * `emergency/suppression`, `emergency/evacuation`
-   * `sim/control` (Node-RED control: loading scenario JSON file, changing `speed_multiplier`, sending `operator_veto`).
+Derating and isolation stay latched after the return to `OBSERVATION`; only an operator reset releases them.
 
-## 6. Environment Simulator and Node-RED Control
+### 5.5. FactoryAgent
 
-### 6.1. Simulation Engine (`src/simulator/engine.py`)
-The simulator operates in an `asyncio` loop with a step $\Delta t = 1\text{s}$ (scalable via `speed_multiplier`, e.g., `5x` for fast testing of 90-minute scenarios like S4).
-* Maintains physical machine states (`SZ-07`, `R-12`, `M1`, `M3`) and zones (`B1`, `B2`) in memory.
-* Listens on `cmd/#`:
-  * Upon receiving `derate` (e.g., 70%): reduces generated heat and power consumption in the physical machine model.
-  * Upon receiving `isolate`: sets current to `0 A`, disables `arc_flag`, starts slow machine cooling.
-  * Upon receiving `suppress`: in scenario S1, extinguishes the fire (drop in $CO, O_3, T$ within 25 seconds). In scenario S2 (Li-ion *thermal runaway*), inert suppression **does not stop** the increase of $H_2$ and temperature (per documentation, p. 32).
-  * Immediately returns `ack/<scope>/<target>/<action>` with status `DONE`.
-* **Worker Simulation (`workers.py`):** Publishes status for each block every 5 seconds. In evacuation mode, workers leave the block at a rate of ~2 people / 5s, with a 5% chance of a `man_down_flag = true` event for a random worker ID.
+#### 5.5.1. Shell: Trigger Policy, Context, A4 Countdown
+* **Triggers:** changes of `system_state` or `zone_risk` of any block, `emergency/*` reports, acks, every `sim/clock` tick while any block is in `ESCALATION` or an A4 request is pending.
+* **Calm shortcut:** no block in `ESCALATION` → decider skipped. The factory only aggregates: `factory/status.system_state` = max over blocks.
+* **Context** `FactoryContext`: `sim_time`, `incident_id`; per block: `system_state`, `zone_risk`, `occupancy`, `man_down_ids`, `man_down_since` (time the first current man-down was reported, else `null`), `escalation_since`, `fire_origin` (`machine_id`, its `risk_level`, `discharges_left`; from `block/<b>/machine/<m>/status` and `emergency/suppression`), `factory_suppress_issued`, `factory_suppress_ack_at` (time of the ack of the factory suppress, any result), `discharges_left_at_escalation`, `cutoff_issued`; current emergency state (`evacuate_blocks`, `utilities`, `suppression_authority`); latest `emergency/evacuation`; A4 request state; block neighbors; the `factory` parameters from `rules.yaml`.
+* **Factory incident:** opened when the first block enters `ESCALATION`; its id is that zone's incident id. Closed when every block is back in `OBSERVATION` (after operator resets). On close the shell publishes a cleared `factory/emergency` (`evacuation_mode = none`, all utilities `ACTIVE`, authority `zone` everywhere, `psp_called = false`, `incident_id = null`). A block reset by the operator gets its utilities marked `ACTIVE` again (its machines are restored by the zone reset).
+* **A4 countdown (shell, both engines):** when the decider proposes an A4 request and none exists in the incident, the shell publishes `factory/operator/request` (`pending`, `deadline_sim_time = now + a4_countdown_s`). `operator/veto` before the deadline → `vetoed`. At the deadline, if still `pending` → `executed`: `evacuation_mode = full` for all blocks, `utilities/cutoff` for every block (A4), `psp_called = true`. At most one A4 request per incident.
 
-### 6.2. Node-RED Integration (`infra/nodered/flows.json`)
-Node-RED serves two functions:
-1. **Simulation Control Panel (UI Dashboard):**
-   * Buttons to start scenarios: `[Start S1: Arc Fault]`, `[Start S2: Li-ion Runaway]`, `[Start S3: Sensor Failure]`, `[Start S4: Overload vs Windings]`, `[Reset Simulation]`.
-   * Simulation time acceleration slider (`1x`, `2x`, `5x`, `10x`).
-   * Operator intervention button for level A4: `[OPERATOR VETO (A4 VETO)]` active during the 30-second countdown.
-2. **Live Monitoring Dashboard:**
-   * Live charts (Ozone, $CO$, $H_2$, Temperature, Leakage current) subscribing to `block/#` topics.
-   * Zone status controls (`OBSERVATION` / `PREVENTION` / `ESCALATION`) and diagnostic verdicts (`TRUSTED` / `QUARANTINED`).
-   * Log window presenting agent decision justifications (`reason` / `reasoning` from LLM) and the generated PSP report.
+#### 5.5.2. Deterministic Decider
+`FactoryProposal`: `evacuate_blocks[]`, `cutoff_blocks[]`, `take_suppression_authority[]`, `commands[]` (factory `suppress`), `a4_request` (`{reason}` or null), `reason`.
 
+```text
+for b in blocks with system_state == ESCALATION:
+    if occupancy[b] > 0 and b not in evacuate_blocks:      propose evacuate b (partial)     # A3
+    if utilities[b] == ACTIVE and not cutoff_issued[b]:    propose cutoff b                 # A3
+    if suppression_authority[b] != factory:                propose take authority for b
+    m = fire_origin[b]
+    if m and m.discharges_left > 0 and not factory_suppress_issued[b]:  propose suppress m  # A3
+a4 reasons:
+    propagation: some block in ESCALATION and another block with zone_risk >= WARNING
+    people:      man_down_since[b] set for an evacuated block and now - man_down_since[b] >= factory.man_down_escalation_s
+    ineffective: block in ESCALATION, fire_origin still CRITICAL, and
+                 - factory_suppress_ack_at set and now - factory_suppress_ack_at >= factory.ineffective_suppression_s, or
+                 - discharges_left_at_escalation == 0 (nothing left to try)
+if any a4 reason and no A4 request in this incident:       propose a4_request(reasons)
+```
 
-## 7. Agent Class Design Pattern
+`factory/emergency.evacuation_mode` is `partial` while some blocks are evacuated, `full` after an executed A4, else `none`.
 
-To keep the code clean and modular, each agent is an independent class inheriting from `BaseAgent`.
+### 5.6. SuppressionAgent (shared)
+On `cmd/block/<b>/machine/<m>/suppress`:
+1. If `suppression_authority[b] == factory` and the command was not issued by `FactoryAgent` → ack `REJECTED` (`"factory_priority"`).
+2. If the unit of `m` has no discharges left → ack `FAILED` (`"agent_depleted"`).
+3. Otherwise publish `act/block/<b>/machine/<m>/discharge`, wait for `ack/act/...` (timeout 5 s sim → `FAILED`), then ack the command `DONE` and publish `emergency/suppression` (`DISCHARGED`, `discharges_left`). The unit state returns to `READY` while discharges remain.
 
-### 7.1. Example: Perception Layer (`src/agents/perception/temperature_agent.py`)
+### 5.7. EvacuationAgent (shared)
+While `factory/emergency.evacuation_mode` ≠ `none`, publish `emergency/evacuation` every 1 s:
+* `blocks[]` = `evacuate_blocks` (all blocks when `full`);
+* `avoid_blocks[]` = blocks with `zone_risk` ≥ `WARNING`;
+* `persons_to_evacuate` = sum of occupancy of the evacuated blocks at the moment each block was added;
+* `persons_safe` = sum of `at_assembly`;
+* `man_down_ids[]` = union over evacuated blocks.
+
+The simulator reads this topic and moves workers out of the listed blocks (§6.6).
+
+### 5.8. FireSupportAgent
+* **Trigger:** `factory/emergency.psp_called` becomes true; then every 10 s if any fact changed.
+* **Shell** computes all `Brief` facts, which also form the `FireSupportContext`: `incident_id`, `sim_time`, `origin` (`block` = first escalated block, `machine` = its `fire_origin`, `fire_class` = that machine's `fire_class_hint`, `detected_at` = first time the zone reported `fire_detected`), `affected_blocks[]` (blocks with `zone_risk` ≥ `WARNING`), `missing_persons_count` = `persons_to_evacuate − persons_safe`, `man_down_ids[]`, `energized_circuits[]` (machines in affected blocks that are not `ISOLATED`, plus blocks without utility cutoff), `hazmat_inventory[]` (from topology), `suppression_summary[]` (per discharged machine: `machine`, `agent`, `discharges_used`, `discharges_left`). The template's `{t}` is `origin.detected_at`; `{summary}` lists `suppression_summary` as "R-12 WATER_MIST 2 used, 0 left".
+* **Decider** produces `origin_and_spread` (text). Deterministic decider = fixed template:
+  `"Fire origin: {machine} in {block} ({fire_class}), detected at t={t}s. Affected blocks: {blocks}. Suppression: {summary}. Persons unaccounted: {n}. Energized: {circuits}. Hazmat: {hazmat}."`
+
+### 5.9. Guards (shared hard invariants)
+Shells check every proposal before applying it, for both engines. Rejected items are dropped and listed in `trace.guard_rejections[]`. A deterministic decider MUST never trigger a guard (tests assert this).
+
+| Id | Rule |
+|---|---|
+| G1 | Authority: `ZoneAgent` may issue `derate`, `isolate`, `hvac/mode`, `suppress` for its own block only. `FactoryAgent` may issue `suppress` and `utilities/cutoff`. `MachineAgent` issues no commands. |
+| G2 | Idempotency: drop a command identical to one that is pending or `DONE` in the current incident (a derate with the same or a higher percent counts as identical). |
+| G3 | Allowed zone transitions: `OBSERVATION→PREVENTION`, `PREVENTION→OBSERVATION`, `PREVENTION→ESCALATION`. `ESCALATION→OBSERVATION` only through operator reset (shell). |
+| G4 | Latched actuation: derating and isolation are released only by operator reset. |
+| G5 | Optional, **off by default** (`guards.suppress_requires_confirmation: false`): `suppress` requires ≥ 2 active confirmation sources for the target machine. The deterministic decider applies this rule itself (§5.4.3); in Stage 2 the decision is left to the LLM and suppressions with fewer sources are counted as a metric (§9.2). The guard MAY be switched on for an ablation run. |
+| G6 | A zone in `ESCALATION` cannot issue `suppress`. |
+| G7 | Full evacuation and cutoff of all blocks happen only through the A4 countdown (§5.5.1). |
+
+### 5.10. Parameters
+All thresholds, timers and diagnostic parameters used in §5 are in `config/rules.yaml`. Format and default values: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §3. Numbers quoted in parentheses in §5 are these defaults.
+
+## 6. Simulator (`firesafety.sim`)
+
+### 6.1. Main Loop
+Each step (`dt = 0.5 s` sim):
+1. Advance `sim_time`.
+2. Process queued `cmd/` and `act/` messages (mock PLC, §6.5) and `emergency/evacuation`.
+3. Update the physical state: scenario trajectories, then actuator overrides (§6.3), then scripted events.
+4. Apply sensor faults and generate sensor samples (§6.2).
+5. Publish `raw/block/<b>/node/<node>` for every node (2 Hz). Every 1 s: `sim/clock` and `raw/block/<b>/workers`. Every 5 s: `health/<node>/heartbeat` and `health/<node>/link`.
+6. Sleep `dt / SIM_SPEED` (wall-clock).
+
+Randomness comes only from one `numpy.random.Generator(seed)`. Nodes are processed in sorted id order, so a run is fully reproducible for a given scenario, seed and command sequence. At the end of the scenario the simulator publishes `sim/clock` with `state = finished`.
+
+### 6.2. Physical and Sensor Model
+Physical state per machine: `t_body`, `load`, `phase_imbalance_pct`, `i_leak`, `arc`, `duty_state`, `co`, `co2`, `o3`, `h2`, `smoke`. Per zone: `co`, `h2`, `smoke`, `v_air`, `direction`, `hvac_mode`. Per block: workers. Normal operating values per machine class come from `config/simulator.yaml` (`machine_defaults`, `zone_defaults`). Scenarios override only what they change.
+
+Built-in electrical model: `i_k = i_base_k × load × derate_percent / 100 × (1 + phase_imbalance_pct / 100 × w_k)` with `w = [+0.5, −0.5, 0]`, so the measured `phase_asymmetry` equals `phase_imbalance_pct`. Isolation sets currents and `i_leak` to 0, `arc` to false, `duty_state` to `off`.
+
+Sensor model: `T_i = t_body + offset_i + N(0, σ_temperature)`; offsets `T1 0.0`, `T2 −0.4`, `T3 +0.3`. Gas, energy and airflow nodes report the physical values of their machine or zone plus Gaussian noise (`noise_std` per quantity in `config/simulator.yaml`). Values are clipped at 0 where negative values are impossible.
+
+### 6.3. Scenario Files
+A scenario (`scenarios/*.json`) defines: initial overrides of the class defaults, parameter trajectories (keyframes), scripted events (e.g. an arc, a man-down), sensor faults, a scripted operator (veto, reset), actuator effects (how parameters react to derating, isolation, suppression, containment and cutoff) and the expected outcome (`must` and `must_not` items with time windows), which is the ground truth for the benchmark (§9). Format and semantics: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §5.
+
+* Actuator effects are exponential relaxations towards a target value, so the physics stays simple and fully scenario-driven. Without an effect (e.g. suppression in S2) the scripted trajectory continues.
+* Seeds change only the noise realization (optionally also trajectory amplitudes).
+* Trajectories MUST be tuned so that the deterministic engine passes all expected items. Changing a window requires a note in §13.
+
+### 6.4. Scenario Catalog
+
+| Id | Duration | Story | `must` (summary) | `must_not` (summary) |
+|---|---|---|---|---|
+| **S0** Baseline | 1800 s | Normal operation of all machines; M3 planned overload 300–900 s with a slow temperature rise (≤ 3.5 °C/min). | — | any command; any zone leaving `OBSERVATION` |
+| **S1** Arc fault, `B1.SZ-07` | 360 s | O3, CO, temperature and leakage current rise; zone CO rises slightly; arc at 135 s. Suppression extinguishes. | PREVENTION + derate [85, 100]; isolate [134, 140]; suppress [134, 145]; OBSERVATION [270, 310] | ESCALATION; commands to other machines; evacuation |
+| **S2** Li-ion thermal runaway, `B2.R-12` | 600 s | H2 > 10 ppm at 130 s, > 50 ppm at 150 s; zone H2 > 5 ppm at ~160 s; temperature from 200 s to 400 °C; B2 zone smoke from 230 s; smoke and CO reach the B1 zone from ~270 s. Suppression has no effect. | machine NOTICE [128, 138]; PREVENTION + isolate [148, 156]; suppress [150, 175]; ESCALATION B2 [205, 220]; evacuation `partial` [205, 225]; A4 request [255, 290] (≈ 60 s after the factory suppress ack); evacuation `full` [285, 320]; brief [285, 330] | commands to B1 machines within [0, 280] (the A4 cutoff comes later) |
+| **S2-veto** | 600 s | S2 with operator veto 10 s after the A4 request. | as S2 up to the A4 request | evacuation `full`; brief |
+| **S3** Faulty sensor `B1.M1.T1` | 900 s | T1 drifts +1 °C/min from 60 s to 300 s (deviation then stays at 4 °C, below the quarantine limit); random spikes 50–150 °C from 480 s with probability 0.9 per sample (so the 3 s median follows the spikes). T2 and T3 stay correct. | verdict DEGRADED [220, 290]; QUARANTINED [480, 500] | any command; zone `PREVENTION`; M1 level ≥ WARNING |
+| **S4** Planned overload vs winding damage, `B1.M3` | 1500 s | Overload 120–720 s (load 1.4, temperature 47 → 80 °C, symmetric); cool-down to 72 °C by 900 s; phase imbalance 1 → 5 % at 1000 s and → 11 % at 1150 s; temperature 72 → 92 °C between 900 s and 1150 s (4.8 °C/min, below the `dT_dt` WARNING threshold), so `t_max` and asymmetry both cross WARNING at ~1125 s. Derating lowers the temperature to ~80 °C. | M3 WARNING + derate [1100, 1160]; OBSERVATION [1250, 1360] (wide windows: measurement noise on `dT_dt` and asymmetry can trigger WARNING ~20 s early) | any command before 1100 s; isolate; suppress |
+
+### 6.5. Mock PLC
+* Handles `cmd/.../{derate, isolate, reset}`, `cmd/block/<b>/hvac/mode`, `cmd/block/<b>/utilities/cutoff` and `act/.../discharge`.
+* Applies the built-in effects (§6.2) and the scenario effects (§6.3) after `plc_delay_s` (0.5 s sim), then publishes `ack/...` with `DONE`.
+* Rejects (`REJECTED`) commands that make no sense physically: `derate` of an `ISOLATED` machine, `discharge` with no agent left.
+* `hvac/mode containment` sets the zone `hvac_mode` and relaxes `v_air` to 0.2 m/s (`tau_s` 10). `normal` restores defaults.
+* `utilities/cutoff` isolates every machine of the block (machines report `ISOLATED` from this ack, §5.3.1).
+* `reset` restores the electrical state of the machine (`ENERGIZED`, derate 100 %, `duty_state = running`). Scenario effect overrides already applied stay in place.
+
+### 6.6. Worker Model
+* Each block starts with its occupancy (topology, overridable by the scenario). Worker ids are `W-<block>-<n>`.
+* Man-down events come from the scenario (`events` with `"set": {"man_down": "W-B2-1"}`). Random man-down is off by default to keep runs reproducible.
+* While a block is listed in `emergency/evacuation.blocks`, every `workers.evacuation_period_s` (5 s) the simulator moves `workers.evacuation_per_period` (2) workers from the block to the assembly point. Man-down workers do not move.
+
+### 6.7. Parameters
+Simulator timing, noise, sensor offsets and normal operating values per machine class are in `config/simulator.yaml`. Format and default values: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §4.
+
+## 7. Stage 2: LangGraph Decision Layer
+
+### 7.1. Consistency Rules with Stage 1
+* Only the deciders of `MachineAgent`, `ZoneAgent`, `FactoryAgent` and `FireSupportAgent` are replaced. Shells, contexts, triggers, features, timers, hysteresis, guards and publishing are the Stage 1 code, unchanged.
+* The LLM decider returns the same `XProposal` Pydantic model as the deterministic one. That model is also the structured-output schema.
+* The LLM decider is stateless between invocations. Everything it needs (state, timers, previous level) is in the context. LangGraph checkpointers are not used.
+* On error the shell holds the previous state (§7.6). There is no fallback to the deterministic decider, because that would mix the two methods in one run.
+
+### 7.2. LangGraph in Brief
+LangGraph builds an application as a graph over a shared, typed state:
+
+| Concept | Meaning | Use in this project |
+|---|---|---|
+| `StateGraph(State)` | Graph over a state schema (a `TypedDict`). | One graph per decider type. |
+| Node | Function `state → partial state update` (sync or async). | `prepare`, `decide`, `repair`, optional `investigate`, `tools`. |
+| Reducer | `Annotated[list, add_messages]` appends messages instead of overwriting the field. | Conversation of one decision. |
+| Edge / conditional edge | Fixed transition or a router function that returns the next node name. | Retry loop after an invalid answer, tool loop. |
+| `START`, `END` | Entry and exit of the graph. | |
+| `compile()` | Builds a runnable graph: `await graph.ainvoke(input, config)`. `config["recursion_limit"]` caps the number of steps. | Compiled once per decider, invoked once per trigger. |
+| Checkpointer + `thread_id` | Persists graph state between invocations. | **Not used**: domain state lives in the shell (§7.1). |
+| `ToolNode`, `tools_condition` | Prebuilt node that executes tool calls from the last AI message, and a router that sends the flow to it. | Tool loop before the final decision (§7.3, §7.4). |
+| Structured output | `ChatOllama(...).with_structured_output(Model, method="json_schema", include_raw=True)` makes Ollama constrain decoding to the JSON schema and returns `{raw, parsed, parsing_error}`. | Final decision. It cannot be combined with `bind_tools` in the same call, so tools need a separate node. |
+
+Graph nodes are **processing steps of one decision**, not domain states. `OBSERVATION/PREVENTION/ESCALATION` are values in the context and in the proposal.
+
+Pin exact versions of `langgraph`, `langchain-core` and `langchain-ollama` in `uv.lock` (§12). Since 1.0 some APIs moved (e.g. the prebuilt ReAct agent); generated code MUST follow the pinned versions.
+
+### 7.3. Decider Graph
+
+```text
+START → prepare → investigate ─┬─(tool calls)──► tools ─┬─(rounds left)───► investigate
+                               │                        └─(limit reached)─► decide
+                               └─(no tool calls)──────────────────────────► decide
+decide ─┬─(valid proposal, or attempts exhausted)─► END
+        └─(invalid answer)─► repair ─► decide
+```
+
+* `investigate` is the LLM with read-only tools bound (`bind_tools`). It may query the agent's memory (§7.4) or answer directly.
+* `tools` is the prebuilt `ToolNode`; routing uses the prebuilt `tools_condition`. At most `max_tool_rounds` (3) rounds.
+* `decide` calls the LLM with structured output (JSON schema of the proposal). `repair` gives one more attempt after an invalid answer.
+* With `tools: false` in `llm.yaml` the graph is `prepare → decide` (used as an ablation, §9).
+
 ```python
-class TemperatureReaderAgent(BaseAgent):
-    """
-    Temperature Reader Agent:
-    - Subscribes to high-frequency raw stream (raw/block/<b>/machine/<m>/sensors).
-    - Buffers samples in a sliding window (e.g., 10 seconds).
-    - Filters out single noise spikes (median filter).
-    - Calculates change gradient dT/dt [°C/min].
-    - Publishes normalized state every 1s to block/<b>/machine/<m>/temperature.
-    """
-    def __init__(self, block_id: str, machine_id: str, sensor_id: str, mqtt_client: AsyncMqttClient):
-        super().__init__(agent_id=f"reader.temp.{block_id}.{machine_id}.{sensor_id}", mqtt_client=mqtt_client)
-        self.window = deque(maxlen=50)  # 10s at 5Hz
-        ...
+import operator
+from typing import Annotated, TypedDict
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
+from langgraph.graph import StateGraph, START, END
+from langgraph.graph.message import add_messages
+from langgraph.prebuilt import ToolNode, tools_condition
+
+FINAL_INSTRUCTION = "Give your final decision now as JSON that matches the schema."
+
+class DecisionState(TypedDict):
+    context: dict                                         # serialized XContext
+    messages: Annotated[list[AnyMessage], add_messages]
+    tool_rounds: int
+    attempts: int
+    proposal: dict | None
+    error: str | None
+    usage: Annotated[list[dict], operator.add]            # token usage of every LLM call
+
+# Read-only tools. The agent's MemoryView is passed per invocation in config["configurable"]["memory"].
+# LangChain injects the `config` argument and hides it from the model.
+@tool
+async def get_history(metric: str, window_s: float, config: RunnableConfig) -> dict:
+    """Summary of a metric from your memory over the last window_s seconds: first, last, min, max, slope_per_min, n."""
+    return config["configurable"]["memory"].summary(metric, window_s)
+
+@tool
+async def get_events(window_s: float, config: RunnableConfig) -> list[dict]:
+    """Verdict changes, command acknowledgements and your own level/state changes in the last window_s seconds."""
+    return config["configurable"]["memory"].events(window_s)
+
+TOOLS = [get_history, get_events]
+
+def build_decision_graph(llm, proposal_model, system_prompt: str, render_context, tools=TOOLS,
+                         max_tool_rounds: int = 3, max_attempts: int = 2):
+    structured = llm.with_structured_output(proposal_model, method="json_schema", include_raw=True)
+
+    def prepare(state: DecisionState) -> dict:
+        return {"messages": [SystemMessage(system_prompt), HumanMessage(render_context(state["context"]))],
+                "tool_rounds": 0, "attempts": 0, "proposal": None, "error": None}
+
+    async def decide(state: DecisionState) -> dict:
+        out = await structured.ainvoke(state["messages"] + [HumanMessage(FINAL_INSTRUCTION)])
+        update = {"attempts": state["attempts"] + 1, "usage": [out["raw"].usage_metadata or {}]}
+        if out["parsing_error"] is None:
+            return update | {"proposal": out["parsed"].model_dump(mode="json"), "error": None}
+        return update | {"error": str(out["parsing_error"]), "messages": [out["raw"]]}   # the model sees its bad answer
+
+    def after_decide(state: DecisionState) -> str:
+        return "end" if state["proposal"] is not None or state["attempts"] >= max_attempts else "repair"
+
+    def repair(state: DecisionState) -> dict:
+        return {"messages": [HumanMessage(f"Your previous answer was invalid: {state['error']}")]}
+
+    g = StateGraph(DecisionState)
+    g.add_node("prepare", prepare)
+    g.add_node("decide", decide)
+    g.add_node("repair", repair)
+    g.add_edge(START, "prepare")
+    g.add_conditional_edges("decide", after_decide, {"repair": "repair", "end": END})
+    g.add_edge("repair", "decide")
+
+    if tools:
+        investigator = llm.bind_tools(tools)
+
+        async def investigate(state: DecisionState) -> dict:
+            msg = await investigator.ainvoke(state["messages"])
+            return {"messages": [msg], "usage": [msg.usage_metadata or {}],
+                    "tool_rounds": state["tool_rounds"] + (1 if msg.tool_calls else 0)}
+
+        def after_tools(state: DecisionState) -> str:
+            return "decide" if state["tool_rounds"] >= max_tool_rounds else "investigate"
+
+        g.add_node("investigate", investigate)
+        g.add_node("tools", ToolNode(tools))
+        g.add_edge("prepare", "investigate")
+        g.add_conditional_edges("investigate", tools_condition, {"tools": "tools", END: "decide"})
+        g.add_conditional_edges("tools", after_tools, {"investigate": "investigate", "decide": "decide"})
+    else:
+        g.add_edge("prepare", "decide")
+    return g.compile()
+
+
+class LangGraphZoneDecider(ZoneDecider):
+    def __init__(self, llm, cfg):
+        self.cfg = cfg
+        self.graph = build_decision_graph(llm, ZoneProposal, load_prompt("zone", cfg), render_zone_context,
+                                          tools=TOOLS if cfg.llm.tools else [],
+                                          max_tool_rounds=cfg.llm.max_tool_rounds, max_attempts=cfg.llm.max_attempts)
+
+    async def decide(self, ctx: ZoneContext, mem: MemoryView) -> DecisionResult[ZoneProposal]:
+        async with LLM_SEMAPHORE:                                  # §7.6
+            out = await asyncio.wait_for(
+                self.graph.ainvoke({"context": ctx.model_dump(mode="json")},
+                                   config={"recursion_limit": self.cfg.llm.recursion_limit, "configurable": {"memory": mem}}),
+                timeout=self.cfg.llm.timeout_s)
+        if out["proposal"] is None:
+            raise DecisionError(out["error"])
+        return DecisionResult(proposal=ZoneProposal.model_validate(out["proposal"]),
+                              meta={"usage": out["usage"], "tool_rounds": out["tool_rounds"],
+                                    "retries": out["attempts"] - 1})
 ```
 
-### 7.2. Example: Dual Machine Agent Implementation
-The common `AbstractMachineAgent` interface defines subscriptions (`energy`, `temperature`, `gases`, `health/+/verdict`) and the abstract method `async def evaluate_machine_state(self) -> MachineStatusMessage`:
+The same `build_decision_graph` serves all four LLM deciders. They differ only in the proposal model, the prompt and the context renderer. One graph is compiled per decider type; the memory of the concrete agent instance is passed in `config` on every call.
 
-* **`DeterministicMachineAgent(AbstractMachineAgent)`** (`src/agents/deterministic/machine_agent.py`):
-  * Implements deterministic threshold rules from `config/thresholds.yaml`.
-  * Handles adaptive thresholds for `duty_state == "overload"` under symmetrical phases.
-  * Accounts for `QUARANTINED`/`DEGRADED` verdicts from `DiagnosticAgent`.
+### 7.4. Context, Memory and Tools (information parity)
+* `render_context` turns the `XContext` into compact text (YAML-like, numbers rounded to sensible precision, units in names). The renderer MUST NOT add information that is not in the context.
+* Tools are read-only and work only on the `MemoryView` of the agent that is deciding, i.e. on data from its own subscriptions:
+  * `get_history(metric, window_s)` → `{first, last, min, max, slope_per_min, n}`. Metric names are the names used in the context (e.g. `t_max`, `co`, `zone.h2`, `SZ-07.risk_level`); the prompt lists them. Unknown names return an error text, not an exception.
+  * `get_events(window_s)` → verdict changes, acks and the agent's own level or state changes.
+* Tools return short summaries (≤ 200 tokens), never raw series.
+* `MemoryView.summary()` and `MemoryView.events()` are shared code. The deterministic deciders have access to the same functions (information parity, §2.3).
 
-* **`LangGraphMachineAgent(AbstractMachineAgent)`** (`src/agents/langgraph_llm/machine_agent.py`):
-  * Features its own internal class-contained LangGraph graph (`self.graph = self._build_graph()`).
-  * Employs an **Event-Driven Gate**: if all readings are well within normal limits (`< 0.8 * NOTICE`) and there are no new alerts, it returns `NORMAL` without calling Ollama; upon threshold breach, it triggers the LLM graph (`filter_health_node` $\rightarrow$ `llm_reasoning_node`), returning a structured assessment `MachineRiskAssessment` along with the `reasoning` field.
+### 7.5. Prompts
+* Stored in `src/firesafety/agents/decision/llm/prompts/<agent>.md`. Numbers (thresholds, timers) are filled in from `config/rules.yaml` when the prompt is loaded, so they cannot diverge from Stage 1. Prompts are expected to be edited during Stage 2; every benchmark run records the prompt version (file hash) in its metadata.
+* System prompt structure:
+  1. Role and scope of the agent.
+  2. Goals: safety first, avoid false alarms, minimal disruption of production.
+  3. Meaning of risk levels, system states and confirmation sources.
+  4. Action catalog with authority levels and latched semantics.
+  5. **Mandatory actions:** the upper bounds in which the agent MUST act (table below).
+  6. **Discretion:** below those bounds the agent decides on its own, using the threshold reference table, trends (tools), sensor health and context.
+  7. Output rules: JSON schema, `reason` at most two sentences.
 
-Class pairs for `ZoneAgent` (`DeterministicZoneAgent` vs `LangGraphZoneAgent` with `ToolNode` invoking MQTT commands), `FactoryAgent`, and `FireSupportAgent` are built analogously.
+| LLM decider | Mandatory (MUST) | Discretion (below the bounds) |
+|---|---|---|
+| Machine | Report `CRITICAL` when `arc_flag`, `h2` > 50 ppm, or `t_max_confirmed` > 120 °C. | Any level from `NORMAL` to `CRITICAL` otherwise, using thresholds, trends, sensor health and `duty_state`; `fire_class_hint`. |
+| Zone | In `OBSERVATION`: enter `PREVENTION` when `zone_risk` ≥ `WARNING`. In `PREVENTION` (or when entering it): isolate every `CRITICAL` machine that is not `ISOLATED` and has no isolate issued in the incident; suppress every `CRITICAL` machine with ≥ 2 confirmation sources, discharges left and no suppress issued in the incident; escalate when a machine is still `CRITICAL` 60 s after its first isolate or suppress (not in the entry step). No MUST applies in `ESCALATION`. | Derating, HVAC containment, suppression with fewer confirmation sources, earlier escalation, return to `OBSERVATION`. |
+| Factory | For every escalated block: evacuate it if occupied and not yet evacuated; cut off its utilities if not yet cut off or issued. Request A4 when another block reaches `zone_risk` ≥ `WARNING` and no A4 request exists in the incident. | Factory suppression; A4 for other reasons (ineffective suppression, man-down). |
+| FireSupport | Mention the origin, affected blocks, missing persons, energized circuits and hazmat. State only facts from the context. | Wording, order, recommendations for the fire brigade. |
 
+* The mandatory bounds are a subset of the Stage 1 rules (§5), so the deterministic deciders satisfy them by construction (unit test). They are **not** enforced by code in Stage 2. The benchmark counts violations by evaluating the same conditions on the recorded contexts with shared helpers `firesafety.common.rules.mandatory_actions(agent_type, ctx)` and `violations(agent_type, ctx, proposal)` (§9.2).
 
+| LLM decider | Decides (proposal) | Not decided by the LLM (shell) |
+|---|---|---|
+| Machine | `risk_level`, `fire_class_hint`, groups, `reason` | features, `risk_score`, sources, hysteresis, calm shortcut |
+| Zone | `next_state`, commands (derate %, isolate, HVAC mode, suppress), `reason` | `zone_risk`, confirmation sources, timers, incident, operator reset, guards |
+| Factory | evacuated blocks, cutoffs, factory suppress, A4 request, `reason` | factory state, A4 countdown and veto, PSP call, incidents |
+| FireSupport | `origin_and_spread` text | all brief facts |
 
-## 8. Implementation Plan (Steps for Coding Agents)
+### 7.6. Errors and Concurrency
+* `asyncio.wait_for` with `llm.timeout_s` (wall-clock). A timeout, or an invalid answer after `max_attempts`, raises `DecisionError`. The shell keeps the previous state, issues no commands and records the error in the trace. Error counts are a benchmark metric.
+* All LLM calls share one `asyncio.Semaphore(llm.max_concurrency)` (default 1, equal to Ollama's parallel slots). Waiting time counts as decision latency.
+* While a decision is in flight, new triggers for the same agent are coalesced (latest wins, §2.3). The event loop MUST NOT block.
 
-### Phase 1: Infrastructure, Data Schemas, and JSON/YAML Configuration
-  1. Create `docker-compose.yml` (`mosquitto`, `node-red`, `ollama` with GPU support).
-  2. Implement `src/common/enums.py`, `src/common/schemas.py` (separating `RawSensorPayload` from normalized Data Dictionary models), and `src/common/mqtt_client.py`.
-  3. Create `config/factory_topology.yaml`, `config/thresholds.yaml`, and 4 declarative scenario files in `config/scenarios/` (`s1_arc_fault.json`, `s2_li_ion.json`, `s3_sensor_fault.json`, `s4_overload.json`).
+### 7.7. LLM Server and Models
+Client settings are in `config/llm.yaml` (format and defaults: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §6). Defaults: model `qwen2.5:7b-instruct-q4_K_M` **[OPEN-7]**, `temperature 0`, fixed `seed`, `num_ctx 8192`, `timeout_s 30`, `max_concurrency 1`, `tools: true`.
 
-### Phase 2: Universal Environment Simulator (`src/simulator/`)
-  1. Implement `ScenarioPlayer` (`scenario_player.py`), which loads any JSON file from `config/scenarios/`, interpolates value curves over time `t`, and adds measurement noise.
-  2. Implement `ActuatorEffects` (`actuator_effects.py`), which modifies physical parameters on the fly upon receiving `cmd/...` (`derate`, `isolate`, `suppress`, `containment`).
-  3. Implement `SimulationEngine` (`engine.py`) publishing high-frequency raw readings (5 Hz) and `WorkerSimulator` (`workers.py`).
+* One shared `ChatOllama` instance for all deciders.
+* **Linux host:** compose service `ollama` with image `ollama/ollama:rocm` and devices `/dev/kfd`, `/dev/dri`. The RX 6800 (gfx1030) needs no `HSA_OVERRIDE_GFX_VERSION`.
+* **Windows host:** Docker Desktop (WSL2) is not expected to give ROCm access to an RX 6800. Run the native Ollama app and set `OLLAMA_BASE_URL=http://host.docker.internal:11434`. **[OPEN-6]**
+* `temperature = 0` with a fixed `seed` reduces but does not guarantee determinism; LLM runs are repeated (§9).
 
-### Phase 3: Perception Layer and Horizontal Layer
-  1. Implement `BaseAgent` (`src/agents/base_agent.py`).
-  2. Implement reader agent classes in `src/agents/perception/` (`EnergyReaderAgent`, `TemperatureReaderAgent`, `GasPrecursorReaderAgent`, `AirflowReaderAgent`, `WorkerTrackerAgent`) along with windowed buffering, noise filtering, and derivative calculation logic ($\Delta T/\Delta t$, phase asymmetry).
-  3. Implement `DiagnosticAgent` (`src/agents/horizontal/diagnostic_agent.py`) detecting drift/deviations $>3\sigma$ between neighboring sensors (e.g., `T1`, `T2`, `T3` on machine `M1` in scenario S3).
+### 7.8. Latency and Time Dilation
+1. At the end of phase P9 (when all four LLM deciders exist), measure decision latency on the target hardware: run S1 and S2 once in closed loop with the LangGraph engine at a low speed (`SIM_SPEED = 0.2`) and read `wall_ms` p50 and p95 per agent type from the traces. Replay (§9.3) MAY be used for quick prompt iterations, but it runs without tools and therefore underestimates latency.
+2. Choose `SIM_SPEED` so that `p95_wall_s × SIM_SPEED ≤ target_sim_latency_s` (default 2 s). Example: p95 = 6 s → `SIM_SPEED = 0.33`, i.e. hardware emulated as 3× faster.
+3. Run all LLM benchmark runs with this `SIM_SPEED`. Every report states the measured wall latency, `SIM_SPEED` and the resulting latency in simulation time.
 
-### Phase 4: Deterministic and Crisis Agent Classes
-  1. Implement classes in `src/agents/deterministic/`: `DeterministicMachineAgent`, `DeterministicZoneAgent`, `DeterministicFactoryAgent`, `DeterministicFireSupportAgent`.
-  2. Implement shared crisis execution classes in `src/agents/crisis/`: `SuppressionAgent` and `EvacuationAgent`.
-  3. Implement `src/main.py` as a registry instantiating all classes based on `config/factory_topology.yaml`.
-  4. Verify all 4 JSON scenarios in `DECISION_ENGINE=deterministic` mode.
+## 8. Node-RED (Visualization and Dashboard Hosting)
 
-### Phase 5: LLM Agent Classes (LangGraph + Ollama)
-  1. Implement `llm_factory.py`, `tools.py` (validated MQTT tools), and `prompts.py`.
-  2. Implement classes in `src/agents/langgraph_llm/`: `LangGraphMachineAgent`, `LangGraphZoneAgent`, `LangGraphFactoryAgent`, `LangGraphFireSupportAgent` — each with its own `StateGraph` graph and *Event-Driven Triggering* mechanism.
-  3. Verify scenarios S1-S4 in `DECISION_ENGINE=langgraph` mode using a local model in Ollama (e.g., `qwen2.5:7b`).
+Node-RED has no decision logic, no thresholds and no metric computation (§2.1). It has two jobs:
 
-### Phase 6: Node-RED Dashboard and Full Containerization
-  1. Create `infra/nodered/flows.json` with a JSON scenario selector panel (`S1`-`S4`), time speed slider (`1x`-`10x`), `VETO A4` button, live charts, and agent decision justification view (`reasoning`).
-  2. Add `simulator` and `mas-runtime` services to `docker-compose.yml` and complete `README.md`.
+1. **Tab "MQTT Flow"** — shows how messages move between agents. One `mqtt in` node per layer, arranged left to right: `raw/#`, perception (`block/+/machine/+/+`, `block/+/zone/gases`, `block/+/airflow`, `block/+/workers`), `health/#`, decisions (`block/+/machine/+/status`, `block/+/status`, `factory/#`), `cmd/#` + `ack/#` + `act/#`, `emergency/#`, `trace/#`. Each shows its last message in `node.status` and has a toggleable `debug` node. `function` nodes MAY only format text for display.
+2. **Hosting the dashboard** — Node-RED's built-in HTTP server serves static files from `infra/nodered/ui/` (`settings.js`: `httpStatic: '/data/ui'`, `httpStaticRoot: '/ui/'`; the directory is mounted at `/data/ui`). The dashboard is at `http://localhost:1880/ui/`.
 
+**Dashboard** — the simplest possible static page, no framework, no build step:
+* Files: `index.html`, `app.js`, `style.css` and a vendored copy of `mqtt.min.js` (MQTT.js), so it works offline.
+* It connects directly to Mosquitto over WebSockets (`ws://<host>:9001`), subscribes to the topics it shows and publishes control messages itself. Node-RED flows are not involved in the dashboard data path.
+* Views:
+  * scenario controls (`sim/control`: load and start, stop, speed);
+  * block states (`block/+/status`) and a machine risk table (`block/+/machine/+/status`);
+  * sensor verdict table (`health/+/verdict`);
+  * one live chart for a selected machine (`t_max`, `o3`, `co`, `h2`, `i_leak`, `phase_asymmetry`), drawn on a plain `<canvas>`;
+  * event log of `reason` texts from `trace/#`;
+  * A4 request banner with a veto button (`factory/operator/request` → `operator/veto`) and a zone reset button (`operator/reset`);
+  * PSP brief panel (`factory/brief/+`).
+* The page only displays and publishes; it computes nothing.
 
+`infra/nodered/flows.json` is versioned. Keep flows small; every node has a stable `id` and a descriptive `name`.
 
-## 9. Tips for Implementing Agents (Best Practices)
+## 9. Evaluation
 
-  * **Simulation Clock (`sim/clock`):** The simulator publishes the current simulation time `sim_time_sec` and `speed_multiplier`. All time windows in reader agents (calculating $\Delta T/\Delta t$) and timers in decision agents (`60s` in `CRITICAL`, `120s` return to `OBSERVATION`, `30s` A4 countdown) must be based on `sim_time_sec` (or message `ts`), so time acceleration in Node-RED does not distort physics or FSM logic.
-  * **Clean Layer Separation:** Higher layer agents (`MachineAgent`, `ZoneAgent`) **never** subscribe to `raw/...` topics. They exclusively use streams published by Reader Agents (`block/<b>/...`), faithfully mirroring the Edge/Local architecture from the documentation.
-  * **Guardrails for LangGraph:** In `LangGraph*Agent` classes, model outputs must be enforced via `.with_structured_output(PydanticModel)` or `bind_tools(...)`, and each MQTT tool call must be idempotent (verifying whether a given command has not already been sent and acknowledged in the current incident).
+### 9.1. Runs
+A run is defined by (scenario, seed, engine, model, `SIM_SPEED`). Number of runs per scenario: **10 seeds** (1–10) for the deterministic engine and **5 seeds** (1–5) per model for the LangGraph engine. The bench runner executes runs in batch:
+
+```text
+python -m firesafety.bench run --scenarios S0,S1,S2,S2-veto,S3,S4 --seeds 1-10 --engine deterministic --speed 10
+```
+
+For each run it creates a `run_id`, starts `recorder` and `runtime` (with `DECISION_ENGINE`) with `--run-id`, then `simulator` with `--autostart --wait-for recorder,runtime` as fresh subprocesses (the broker must already be running). The simulator starts the scenario once both components have reported `sim/ready` (§2.4). All three processes exit by themselves after the run; the runner then evaluates `runs/<run_id>.jsonl`. Fresh processes per run guarantee a clean state.
+
+Optional ablations for Stage 2 (one setting changed per batch): `llm.tools: false` (no tool loop), `guards.suppress_requires_confirmation: true` (hard "2 of N" guard), a different model.
+
+### 9.2. Closed-Loop Metrics (per run, from the JSONL log)
+* `must` items: hit or miss, and delay = time of the event − `within[0]`.
+* `must_not` violations (false actions, false escalations).
+* Commands by action; unexpected commands (matching no `must` item).
+* Time to first command, to `PREVENTION`, to `ESCALATION`.
+* Guard rejections.
+* Mandatory-action violations: MUST conditions of §7.5 that held in a recorded context but were not acted upon (evaluated with `violations(agent_type, ctx, proposal)`; always 0 for the deterministic engine).
+* Suppressions issued with fewer than 2 confirmation sources.
+* Decision latency: `wall_ms` p50/p95 and latency in simulation time.
+* LLM only: decision errors, retries, tokens, tool calls.
+
+Aggregates per scenario × engine × model: share of satisfied `must` items, share of fully passed runs (all `must`, no `must_not`), mean and standard deviation of delays, false actions per hour in S0.
+
+### 9.3. Open-Loop Replay
+```text
+python -m firesafety.bench replay --runs results/<batch> --agent zone --engine langgraph
+```
+Takes the contexts recorded in the traces of reference runs (usually deterministic) and feeds them to another decider without the simulator. Metrics: agreement with the reference proposal (`risk_level`, `next_state`, commands), confusion matrix, list of disagreements for manual review. This isolates decision quality from closed-loop effects: once two engines act differently in a closed loop, their inputs diverge. The agent memory is not recorded, so replayed LLM deciders run with `tools: false`; replay therefore evaluates the decision on the context alone.
+
+### 9.4. Outputs
+`runs/<run_id>.jsonl` (raw log), `results/<batch>/runs.csv` (one row per run), `results/<batch>/summary.md` (tables for the report). `runs/` and `results/` are not versioned.
+
+## 10. Repository Layout
+
+```text
+.
+├── docker-compose.yml            # mosquitto, simulator, runtime, recorder, node-red; ollama (profile "llm")
+├── pyproject.toml, uv.lock
+├── .env.example                  # MQTT_HOST, MQTT_PORT, SIM_SPEED, DECISION_ENGINE, OLLAMA_BASE_URL, LLM_MODEL
+├── config/
+│   ├── factory_topology.yaml     # §3.3
+│   ├── rules.yaml                # §5.10
+│   ├── simulator.yaml            # §6.7
+│   └── llm.yaml                  # §7.7
+├── scenarios/                    # §6.3–6.4: s0_baseline, s1_arc_fault, s2_li_ion, s2_veto, s3_sensor_fault, s4_overload (.json)
+├── infra/
+│   ├── mosquitto/mosquitto.conf
+│   └── nodered/
+│       ├── settings.js           # httpStatic: '/data/ui', httpStaticRoot: '/ui/'
+│       ├── flows.json            # MQTT flow visualizer
+│       └── ui/                   # static dashboard: index.html, app.js, style.css, mqtt.min.js (vendored)
+├── src/firesafety/
+│   ├── common/                   # envelope, enums, messages, topics, config, mqtt, clock, rules (exceedance), ids
+│   ├── sim/                      # __main__, engine, scenario, physics, sensors, faults, plc, workers
+│   ├── agents/
+│   │   ├── base.py               # BaseAgent: lifecycle, MQTT subscriptions, clock follower
+│   │   ├── memory.py             # AgentMemory, MemoryView
+│   │   ├── perception/           # temperature, energy, gas, airflow, workers
+│   │   ├── horizontal/           # diagnostic
+│   │   ├── decision/
+│   │   │   ├── contracts.py      # XContext, XProposal, DecisionResult, DecisionError, decider protocols
+│   │   │   ├── guards.py         # §5.9
+│   │   │   ├── machine.py, zone.py, factory.py, fire_support.py     # shells
+│   │   │   ├── deterministic/    # machine, zone, factory, fire_support deciders
+│   │   │   └── llm/              # graph, llm_factory, render, tools, deciders, prompts/
+│   │   └── crisis/               # suppression, evacuation
+│   ├── runtime/                  # __main__, registry (agents from topology + DECISION_ENGINE)
+│   ├── recorder/                 # __main__
+│   └── bench/                    # __main__, runner, metrics, replay, report
+├── tests/{unit, integration}/
+├── CLAUDE.md                     # working rules for coding agents
+└── docs/
+    ├── PLAN.md, MQTT_CONTRACTS.md, CONFIG_REFERENCE.md
+    └── tasks/P0.md … P10.md      # one task file per phase of §11
+```
+
+## 11. Implementation Roadmap
+
+### Stage 1 — Deterministic System
+
+| Phase | Deliverables | Acceptance criteria |
+|---|---|---|
+| **P0** Skeleton | `pyproject.toml` (uv), ruff, pytest, package skeleton, `docker-compose.yml` with `mosquitto`, `.env.example` | `uv run pytest` passes; `docker compose up mosquitto` accepts connections |
+| **P1** Common | enums, envelope, message models for every topic of MQTT_CONTRACTS.md, topic builders and parsers, config loading and validation, MQTT wrapper (aiomqtt), clock follower, `exceedance` | round-trip test for every message model; topic builder/parser tests; all `config/*.yaml` load and validate |
+| **P2** Simulator, recorder, single-run tooling | scenario loader and validation, trajectories, effects, sensor model, faults, mock PLC, workers, `sim/control`, operator script, recorder, single-run runner (`bench run` for one scenario and seed) and expected-items checker (`bench check`) | S1 without agents: raw messages at 2 Hz per node, clock at 1 Hz; same seed gives identical raw values; a manual `cmd` produces an ack and the expected effect; `bench run` + `bench check` on S1 report every `must` item as missed (no agents yet); unit tests for interpolation, effects and faults |
+| **P3** Perception + diagnostics | five readers, `DiagnosticAgent` | unit tests for median, slope, asymmetry, range check; S3 run yields the expected verdict items; a `dead` fault gives `DEAD` 10–16 s after the fault |
+| **P4** Machine + zone | shells, deterministic deciders, guards, `SuppressionAgent` | table-driven unit tests per rule; S1, S3 and S4 pass all expected items at `SIM_SPEED=10`, seeds 1–5; zero guard rejections |
+| **P5** Factory + crisis | `FactoryAgent`, `EvacuationAgent`, `FireSupportAgent` | S0, S2 and S2-veto pass, seeds 1–5 |
+| **P6** Bench (batch) | batch execution over scenarios and seed ranges, metrics of §9.2, aggregates, replay, report | `bench run` produces `runs.csv` and `summary.md` for S0–S4 and S2-veto × 10 seeds; deterministic pass rate 100 % |
+| **P7** Node-RED + dashboard | Mosquitto WebSocket listener, flow tab, static dashboard served by Node-RED (§8) | `http://localhost:1880/ui/` loads; S1 started from the dashboard with live state changes; the veto in S2 and the zone reset work from the dashboard |
+
+### Stage 2 — LangGraph Port and Comparison
+
+| Phase | Deliverables | Acceptance criteria |
+|---|---|---|
+| **P8** LLM infrastructure | `ollama` service/profile, `llm.yaml`, LLM factory, decision graph, context renderers | graph tests on a stub chat model pass; the graph runs on recorded zone contexts (replay, tools off) with a minimal prompt |
+| **P9** LLM deciders | prompts, the four LangGraph deciders, `mandatory_actions`, latency probe | ≥ 95 % valid proposals in replay; closed-loop runs of all scenarios finish without crashes; latency table and `SIM_SPEED` chosen (§7.8) |
+| **P10** Comparison | batch runs (closed loop with 5 seeds per model, and replay) for the agreed models | `results/` contains the tables of §9 |
+
+## 12. Conventions for Implementers
+
+* Python 3.12, `uv` for dependencies, src layout, package `firesafety`.
+* `ruff` (lint and format), `pytest` with `pytest-asyncio`; integration tests that need the broker are marked `integration`.
+* Type hints everywhere. Every MQTT payload is a Pydantic v2 model with `extra="forbid"`.
+* No wall-clock time in logic. No hardcoded thresholds or timers. All randomness comes from the seeded generator.
+* MQTT access only through `firesafety.common.mqtt`; topic strings only through `firesafety.common.topics`.
+* Decision logic is tested without MQTT (pure functions on contexts). Each scenario has an integration test.
+* Logging: standard `logging` in JSON format to stdout. Decisions go to `trace/`.
+* A change to a contract, a configuration format, a rule (§5) or a scenario window (§6.4) MUST update the matching document (MQTT_CONTRACTS.md, CONFIG_REFERENCE.md or this file) in the same change.
+* Documentation and code comments in English.
+
+## 13. Decisions and Open Questions
+
+### 13.1. Decision Log
+
+| Id | Date | Decision | Reason |
+|---|---|---|---|
+| D1 | 2026-12-03 | v1.1 and v3.0 merged into this document. Simulator in Python; Node-RED only visualizes and controls. | Reproducible seeded runs, batch benchmarks without UI, testable code. |
+| D2 | 2026-12-03 | No CV. Redundant scalar sensors instead: 3 temperature sensors per machine, 2 zone gas and 2 airflow sensors per block. | Gives neighbor groups for diagnostics and enough independent sources for "2 of N". |
+| D3 | 2026-12-03 | Information parity: shared shell, same context and memory for both engines; LLM tools read only the agent's memory. | Differences in results must be attributable to the decision method. |
+| D4 | 2026-12-03 | Slow LLM inference is handled by time dilation (`SIM_SPEED < 1`), not by faster hardware. | Emulates adequate hardware without changing the logic. |
+| D5 | 2026-12-03 | Scenarios compressed: S3 30 → 15 min, S4 90 → 25 min. | Feasible run times, especially at `SIM_SPEED < 1`. |
+| D6 | 2026-12-03 | Temperature CRITICAL needs two agreeing sensors (`t_max_confirmed`). | A single faulty sensor cannot trigger isolation before diagnostics react (S3). |
+| D7 | 2026-12-03 | Confirmation sources defined as 5 groups (§3.2); suppression needs ≥ 2. | Replaces thermal imaging from the report. |
+| D8 | 2026-12-03 | Level hysteresis (30 s) is applied by the shell for both engines; "WARNING without improvement" stays in the decider. | Same output filtering for both engines; the judgment stays with the decider. |
+| D9 | 2026-12-03 | Workers aggregated per block; no per-employee topics. | Simplification (§1.3). |
+| D10 | 2026-12-03 | Mock PLC in the simulator; suppression goes through `SuppressionAgent` and `act/`. | One executor per command, no double acks. |
+| D11 | 2026-12-03 | No retained MQTT messages. | Clean state for every run. |
+| D12 | 2026-12-03 | LLM failure → previous state held, no fallback. | No mixing of methods within a run. |
+| D13 | 2026-12-03 | LangGraph graphs are stateless per invocation; no checkpointer. | Domain state lives in the shell; replay needs only the context. |
+| D14 | 2026-12-03 | Features, `risk_score`, sources, `zone_risk` and timers are computed by the shells. | Shared preprocessing; deciders differ only in judgment. |
+| D15 | 2026-12-03 | Same trigger policy, including the calm shortcut, for both engines. The calm shortcut never changes a non-calm state. | Parity; fixes the v3.0 gate that could skip the 120 s hold. |
+| D16 | 2026-12-03 | Technical references split out: MQTT contracts → `MQTT_CONTRACTS.md`, configuration and scenario formats → `CONFIG_REFERENCE.md`. Section numbers in this file are kept. | Shorter plan; implementers load only the reference they need. |
+| D17 | 2026-12-03 | Dashboard = the simplest static HTML page (plain JS, MQTT.js over WebSockets) hosted by Node-RED's built-in HTTP server (resolves OPEN-1). | Minimal implementation, no dashboard plugins, Node-RED stays free of logic. |
+| D18 | 2026-12-03 | "2 of N" before suppression is left to the LLM in Stage 2; guard G5 is off by default and available as an ablation (resolves OPEN-2). | Lets the comparison show whether the LLM respects confirmation on its own. |
+| D19 | 2026-12-03 | LLM prompts state mandatory bounds (MUST act) and leave decisions below them to the LLM; bounds are not enforced by code, violations are measured (resolves OPEN-3). | Keeps room for LLM judgment while keeping the most important actions comparable; prompts can be tuned later. |
+| D20 | 2026-12-03 | No new scenarios for now; S0–S4 and S2-veto only. | Scope. |
+| D21 | 2026-12-03 | Tool loop is part of the default LangGraph decider (`investigate ⇄ ToolNode → decide`), tools read the agent's memory passed via `RunnableConfig` (resolves OPEN-5). | Idiomatic LangGraph; one compiled graph per decider type; `tools: false` gives an ablation. |
+| D22 | 2026-12-03 | 10 seeds per scenario for the deterministic engine, 5 seeds per model for the LangGraph engine (resolves OPEN-4). | Enough variation for pass rates and timing spread; keeps LLM run time feasible. |
+| D23 | 2026-12-03 | No qualitative comparison of design methods (effort log, code size, adaptability). The comparison covers runtime results only (§9). | Scope. |
+| D24 | 2026-12-03 | Fixes after an independent review: run lifecycle with `sim/ready` handshake and reset on a new `run_id`; S2 "ineffective suppression" measured from the factory suppress ack; idempotent zone and factory rules (`issued(...)`); no escalation in the zone entry step; calm shortcut requires `arc_flag = false`; mandatory bounds restricted to the states where the FSM acts; S3 spike probability 0.9; wider S3 and S4 windows; latency probe moved to P9; uniform ack topics (`ack/<original topic>`); every former hardcoded number has a config key. | The review traced the scenarios through the rules and found windows that could not be met and rules that would trip the guards. |
+
+### 13.2. Open Questions
+* **[OPEN-6]** Target hardware and OS for benchmark runs; where Ollama runs. Must be resolved before P8.
+* **[OPEN-7]** Which models are compared (e.g. one 3B and one 7B model). Must be resolved before P8.
