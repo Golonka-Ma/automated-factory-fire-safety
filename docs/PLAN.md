@@ -514,14 +514,16 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 FINAL_INSTRUCTION = "Give your final decision now as JSON that matches the schema."
 
+
 class DecisionState(TypedDict):
-    context: dict                                         # serialized XContext
+    context: dict  # serialized XContext
     messages: Annotated[list[AnyMessage], add_messages]
     tool_rounds: int
     attempts: int
     proposal: dict | None
     error: str | None
-    usage: Annotated[list[dict], operator.add]            # token usage of every LLM call
+    usage: Annotated[list[dict], operator.add]  # token usage of every LLM call
+
 
 # Read-only tools. The agent's MemoryView is passed per invocation in config["configurable"]["memory"].
 # LangChain injects the `config` argument and hides it from the model.
@@ -530,27 +532,45 @@ async def get_history(metric: str, window_s: float, config: RunnableConfig) -> d
     """Summary of a metric from your memory over the last window_s seconds: first, last, min, max, slope_per_min, n."""
     return config["configurable"]["memory"].summary(metric, window_s)
 
+
 @tool
 async def get_events(window_s: float, config: RunnableConfig) -> list[dict]:
     """Verdict changes, command acknowledgements and your own level/state changes in the last window_s seconds."""
     return config["configurable"]["memory"].events(window_s)
 
+
 TOOLS = [get_history, get_events]
 
-def build_decision_graph(llm, proposal_model, system_prompt: str, render_context, tools=TOOLS,
-                         max_tool_rounds: int = 3, max_attempts: int = 2):
+
+def build_decision_graph(
+    llm,
+    proposal_model,
+    system_prompt: str,
+    render_context,
+    tools=TOOLS,
+    max_tool_rounds: int = 3,
+    max_attempts: int = 2,
+):
     structured = llm.with_structured_output(proposal_model, method="json_schema", include_raw=True)
 
     def prepare(state: DecisionState) -> dict:
-        return {"messages": [SystemMessage(system_prompt), HumanMessage(render_context(state["context"]))],
-                "tool_rounds": 0, "attempts": 0, "proposal": None, "error": None}
+        return {
+            "messages": [SystemMessage(system_prompt), HumanMessage(render_context(state["context"]))],
+            "tool_rounds": 0,
+            "attempts": 0,
+            "proposal": None,
+            "error": None,
+        }
 
     async def decide(state: DecisionState) -> dict:
         out = await structured.ainvoke(state["messages"] + [HumanMessage(FINAL_INSTRUCTION)])
         update = {"attempts": state["attempts"] + 1, "usage": [out["raw"].usage_metadata or {}]}
         if out["parsing_error"] is None:
             return update | {"proposal": out["parsed"].model_dump(mode="json"), "error": None}
-        return update | {"error": str(out["parsing_error"]), "messages": [out["raw"]]}   # the model sees its bad answer
+        return update | {
+            "error": str(out["parsing_error"]),
+            "messages": [out["raw"]],
+        }  # the model sees its bad answer
 
     def after_decide(state: DecisionState) -> str:
         return "end" if state["proposal"] is not None or state["attempts"] >= max_attempts else "repair"
@@ -571,8 +591,11 @@ def build_decision_graph(llm, proposal_model, system_prompt: str, render_context
 
         async def investigate(state: DecisionState) -> dict:
             msg = await investigator.ainvoke(state["messages"])
-            return {"messages": [msg], "usage": [msg.usage_metadata or {}],
-                    "tool_rounds": state["tool_rounds"] + (1 if msg.tool_calls else 0)}
+            return {
+                "messages": [msg],
+                "usage": [msg.usage_metadata or {}],
+                "tool_rounds": state["tool_rounds"] + (1 if msg.tool_calls else 0),
+            }
 
         def after_tools(state: DecisionState) -> str:
             return "decide" if state["tool_rounds"] >= max_tool_rounds else "investigate"
@@ -590,21 +613,31 @@ def build_decision_graph(llm, proposal_model, system_prompt: str, render_context
 class LangGraphZoneDecider(ZoneDecider):
     def __init__(self, llm, cfg):
         self.cfg = cfg
-        self.graph = build_decision_graph(llm, ZoneProposal, load_prompt("zone", cfg), render_zone_context,
-                                          tools=TOOLS if cfg.llm.tools else [],
-                                          max_tool_rounds=cfg.llm.max_tool_rounds, max_attempts=cfg.llm.max_attempts)
+        self.graph = build_decision_graph(
+            llm,
+            ZoneProposal,
+            load_prompt("zone", cfg),
+            render_zone_context,
+            tools=TOOLS if cfg.llm.tools else [],
+            max_tool_rounds=cfg.llm.max_tool_rounds,
+            max_attempts=cfg.llm.max_attempts,
+        )
 
     async def decide(self, ctx: ZoneContext, mem: MemoryView) -> DecisionResult[ZoneProposal]:
-        async with LLM_SEMAPHORE:                                  # §7.6
+        async with LLM_SEMAPHORE:  # §7.6
             out = await asyncio.wait_for(
-                self.graph.ainvoke({"context": ctx.model_dump(mode="json")},
-                                   config={"recursion_limit": self.cfg.llm.recursion_limit, "configurable": {"memory": mem}}),
-                timeout=self.cfg.llm.timeout_s)
+                self.graph.ainvoke(
+                    {"context": ctx.model_dump(mode="json")},
+                    config={"recursion_limit": self.cfg.llm.recursion_limit, "configurable": {"memory": mem}},
+                ),
+                timeout=self.cfg.llm.timeout_s,
+            )
         if out["proposal"] is None:
             raise DecisionError(out["error"])
-        return DecisionResult(proposal=ZoneProposal.model_validate(out["proposal"]),
-                              meta={"usage": out["usage"], "tool_rounds": out["tool_rounds"],
-                                    "retries": out["attempts"] - 1})
+        return DecisionResult(
+            proposal=ZoneProposal.model_validate(out["proposal"]),
+            meta={"usage": out["usage"], "tool_rounds": out["tool_rounds"], "retries": out["attempts"] - 1},
+        )
 ```
 
 The same `build_decision_graph` serves all four LLM deciders. They differ only in the proposal model, the prompt and the context renderer. One graph is compiled per decider type; the memory of the concrete agent instance is passed in `config` on every call.
