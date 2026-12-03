@@ -1,4 +1,4 @@
-"""Contexts, proposals and decider protocols of the decision agents (PLAN §2.3, §5.3, §5.4).
+"""Contexts, proposals and decider protocols of the decision agents (PLAN §2.3, §5.3–§5.5, §5.8).
 
 Both engines receive exactly these contexts and must return exactly these proposals.
 """
@@ -11,6 +11,7 @@ from pydantic import Field
 from firesafety.agents.memory import MemoryView
 from firesafety.common.config import (
     CriticalRules,
+    FactoryRules,
     MachineClassRules,
     MachineIndicators,
     OverloadRules,
@@ -19,18 +20,21 @@ from firesafety.common.config import (
 )
 from firesafety.common.enums import (
     AckResult,
+    EvacuationMode,
     FireClass,
     HealthVerdict,
     HvacMode,
     IsolationState,
     MachineClass,
+    RequestState,
     RiskLevel,
     SuppressionAuthority,
     SuppressionState,
     SystemState,
+    UtilityState,
 )
 from firesafety.common.envelope import StrictModel
-from firesafety.common.messages import MachineFeatures
+from firesafety.common.messages import BriefOrigin, MachineFeatures, SuppressionSummaryItem
 
 
 class DecisionError(Exception):
@@ -172,3 +176,106 @@ class ZoneProposal(StrictModel):
 
 class ZoneDecider(Protocol):
     async def decide(self, ctx: ZoneContext, mem: MemoryView) -> DecisionResult[ZoneProposal]: ...
+
+
+# Factory
+
+
+class FireOriginInfo(StrictModel):
+    machine_id: str
+    risk_level: RiskLevel
+    discharges_left: int
+
+
+class FactoryBlock(StrictModel):
+    system_state: SystemState
+    zone_risk: RiskLevel
+    occupancy: int
+    man_down_ids: list[str]
+    man_down_since: float | None
+    escalation_since: float | None
+    fire_origin: FireOriginInfo | None
+    factory_suppress_issued: bool
+    factory_suppress_ack_at: float | None
+    discharges_left_at_escalation: int | None
+    cutoff_issued: bool
+    neighbors: list[str]
+
+
+class EvacuationInfo(StrictModel):
+    blocks: list[str]
+    avoid_blocks: list[str]
+    persons_to_evacuate: int
+    persons_safe: int
+    man_down_ids: list[str]
+
+
+class A4RequestInfo(StrictModel):
+    request_id: str
+    reason: str
+    deadline_sim_time: float
+    state: RequestState
+
+
+class FactoryContext(StrictModel):
+    sim_time: float
+    incident_id: str | None
+    blocks: dict[str, FactoryBlock]
+    evacuation_mode: EvacuationMode
+    evacuate_blocks: list[str]
+    utilities: dict[str, UtilityState]
+    suppression_authority: dict[str, SuppressionAuthority]
+    evacuation: EvacuationInfo | None
+    a4_request: A4RequestInfo | None
+    factory_rules: FactoryRules
+
+
+class FactoryCommand(StrictModel):
+    action: Literal["suppress"] = "suppress"
+    block_id: str
+    machine_id: str
+
+
+class A4Proposal(StrictModel):
+    reason: str
+
+
+class FactoryProposal(StrictModel):
+    evacuate_blocks: list[str] = Field(default_factory=list)
+    cutoff_blocks: list[str] = Field(default_factory=list)
+    take_suppression_authority: list[str] = Field(default_factory=list)
+    commands: list[FactoryCommand] = Field(default_factory=list)
+    a4_request: A4Proposal | None = None
+    reason: str
+
+
+class FactoryDecider(Protocol):
+    async def decide(self, ctx: FactoryContext, mem: MemoryView) -> DecisionResult[FactoryProposal]: ...
+
+
+# Fire support
+
+
+class FireSupportContext(StrictModel):
+    """All facts of the brief (PLAN §5.8); computed by the shell."""
+
+    incident_id: str
+    sim_time: float
+    origin: BriefOrigin
+    detected_at: float | None
+    affected_blocks: list[str]
+    missing_persons_count: int
+    man_down_ids: list[str]
+    energized_circuits: list[str]
+    hazmat_inventory: list[str]
+    suppression_summary: list[SuppressionSummaryItem]
+
+
+class FireSupportProposal(StrictModel):
+    origin_and_spread: str
+
+
+class FireSupportDecider(Protocol):
+    async def decide(
+        self, ctx: FireSupportContext, mem: MemoryView
+    ) -> DecisionResult[FireSupportProposal]: ...

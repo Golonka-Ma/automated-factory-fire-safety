@@ -89,7 +89,7 @@ risk_score: { scale: 60, max_below_critical: 84, min_critical: 85 }
 fire_origin_confidence_sources: 3          # confidence = min(1, active sources / 3)
 memory_s: 600                              # AgentMemory window
 zone:   { return_to_observation_s: 120, escalate_unresolved_critical_s: 60, derate_percent: 70 }
-factory: { a4_countdown_s: 30, man_down_escalation_s: 30, ineffective_suppression_s: 60 }
+factory: { a4_countdown_s: 30, man_down_escalation_s: 30, ineffective_suppression_s: 60, emergency_period_s: 5 }
 suppression: { ack_timeout_s: 5 }
 fire_support: { brief_period_s: 10 }
 guards: { suppress_requires_confirmation: false }   # G5, ablation only (PLAN §5.9)

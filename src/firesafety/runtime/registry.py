@@ -1,19 +1,31 @@
 """Agent registry and run-scoped rebuild of the runtime (PLAN §2.2, §2.4).
 
+
 All agents of a run subscribe through a `ScopedBus`. When `sim/clock` shows a new `run_id`, the runtime
 drops every subscription of the old agents at once and builds a fresh set from the topology, so no state
 (memory, timers, incidents, verdicts) survives from one run to the next.
 """
 
 import logging
+from typing import NamedTuple
 
 from pydantic import BaseModel
 
 from firesafety.agents.base import BaseAgent
+from firesafety.agents.crisis.evacuation import EvacuationAgent
 from firesafety.agents.crisis.suppression import SuppressionAgent
-from firesafety.agents.decision.contracts import MachineDecider, ZoneDecider
+from firesafety.agents.decision.contracts import (
+    FactoryDecider,
+    FireSupportDecider,
+    MachineDecider,
+    ZoneDecider,
+)
+from firesafety.agents.decision.deterministic.factory import DeterministicFactoryDecider
+from firesafety.agents.decision.deterministic.fire_support import DeterministicFireSupportDecider
 from firesafety.agents.decision.deterministic.machine import DeterministicMachineDecider
 from firesafety.agents.decision.deterministic.zone import DeterministicZoneDecider
+from firesafety.agents.decision.factory import FactoryAgent
+from firesafety.agents.decision.fire_support import FireSupportAgent
 from firesafety.agents.decision.machine import MachineAgent
 from firesafety.agents.decision.zone import ZoneAgent
 from firesafety.agents.horizontal.diagnostic import DiagnosticAgent
@@ -33,6 +45,7 @@ log = logging.getLogger(__name__)
 
 class ScopedBus:
     """Bus view whose subscriptions can all be dropped with `clear()`.
+
 
     Each pattern is subscribed on the underlying bus once; a forwarder passes messages to the handlers
     currently registered for that pattern.
@@ -80,19 +93,34 @@ def build_agents(bus: Bus, clock: SimClock, config: AppConfig, settings: Setting
     agents.append(DiagnosticAgent(bus, clock, config))
 
     engine = settings.decision_engine
-    machine_decider, zone_decider = deciders(engine)
+    selected = deciders(engine)
     for ref in topo.machines():
-        agents.append(MachineAgent(ref, machine_decider, bus, clock, config, engine))
+        agents.append(MachineAgent(ref, selected.machine, bus, clock, config, engine))
     for block_id in topo.blocks:
-        agents.append(ZoneAgent(block_id, zone_decider, bus, clock, config, engine))
+        agents.append(ZoneAgent(block_id, selected.zone, bus, clock, config, engine))
+    agents.append(FactoryAgent(selected.factory, bus, clock, config, engine))
+    agents.append(FireSupportAgent(selected.fire_support, bus, clock, config, engine))
     agents.append(SuppressionAgent(bus, clock, config))
+    agents.append(EvacuationAgent(bus, clock, config))
     return agents
 
 
-def deciders(engine: DecisionEngine) -> tuple[MachineDecider, ZoneDecider]:
+class Deciders(NamedTuple):
+    machine: MachineDecider
+    zone: ZoneDecider
+    factory: FactoryDecider
+    fire_support: FireSupportDecider
+
+
+def deciders(engine: DecisionEngine) -> Deciders:
     """Deciders of the selected engine (PLAN §1.2); deciders are stateless and shared by all instances."""
     if engine == DecisionEngine.DETERMINISTIC:
-        return DeterministicMachineDecider(), DeterministicZoneDecider()
+        return Deciders(
+            DeterministicMachineDecider(),
+            DeterministicZoneDecider(),
+            DeterministicFactoryDecider(),
+            DeterministicFireSupportDecider(),
+        )
     raise NotImplementedError(f"decision engine {engine.value!r} is implemented in phase P9")
 
 

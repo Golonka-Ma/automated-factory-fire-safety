@@ -95,7 +95,7 @@ Raw values per node kind (units as in PLAN §3.2):
 | `block/<b>/machine/<m>/status` | MachineAgent → ZoneAgent, FireSupportAgent | 1 Hz + on change | `MachineStatus` (§5) |
 | `block/<b>/status` | ZoneAgent → FactoryAgent, EvacuationAgent, FireSupportAgent | 1 Hz + on change | `ZoneStatus` (§5) |
 | `factory/status` | FactoryAgent → UI | 1 Hz | `system_state`, `blocks: {b: system_state}`, `active_incidents[]` |
-| `factory/emergency` | FactoryAgent → ZoneAgent, SuppressionAgent, EvacuationAgent, FireSupportAgent | on change + every 5 s | `incident_id`, `evacuation_mode`, `evacuate_blocks[]`, `utilities: {b: UtilityState}`, `suppression_authority: {b: "zone"\|"factory"}`, `psp_called` |
+| `factory/emergency` | FactoryAgent → ZoneAgent, SuppressionAgent, EvacuationAgent, FireSupportAgent | on change + every `factory.emergency_period_s` (5 s) | `incident_id`, `evacuation_mode`, `evacuate_blocks[]`, `utilities: {b: UtilityState}`, `suppression_authority: {b: "zone"\|"factory"}`, `psp_called` |
 | `factory/operator/request` | FactoryAgent → UI, bench | on change | `request_id`, `action` (`full_evacuation`), `reason`, `deadline_sim_time`, `state` (`pending`, `vetoed`, `executed`) |
 | `factory/brief/<incident_id>` | FireSupportAgent → UI | on change, at most every 10 s | `Brief` (§5) |
 

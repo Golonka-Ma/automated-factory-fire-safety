@@ -228,6 +228,7 @@ class FactoryRules(ConfigModel):
     a4_countdown_s: float
     man_down_escalation_s: float
     ineffective_suppression_s: float
+    emergency_period_s: float
 
 
 class SuppressionRules(ConfigModel):
