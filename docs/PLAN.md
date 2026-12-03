@@ -232,7 +232,7 @@ Keeps one verdict per sensor node. Rules are evaluated every 1 s (sim). Priority
 | Verdict | Enter when | Leave when |
 |---|---|---|
 | `DEAD` | No heartbeat for `heartbeat_period_s × dead_after_missed` (15 s). | Heartbeats resume for 10 s → re-evaluate. |
-| `QUARANTINED` | Neighbor groups (≥ 3 members, ≥ 2 valid neighbors): \|x − median(valid neighbors)\| > `quarantine_deviation_sigma × sigma` (6 °C) for `quarantine_hold_s` (5 s). Any node: `out_of_range_30s` ≥ 3. | Only `operator/reset` with this node as target (models service or recalibration). |
+| `QUARANTINED` | Neighbor groups (≥ 3 valid members, the node included): \|x − median of the valid group values\| > `quarantine_deviation_sigma × sigma` (6 °C) for `quarantine_hold_s` (5 s). Any node: `out_of_range_30s` ≥ 3. | Only `operator/reset` with this node as target (models service or recalibration). |
 | `DEGRADED` | `rssi_dbm` < −85, or `packet_loss_pct` > 10, or `battery_pct` < 15, or (neighbor groups) deviation > `degraded_deviation_sigma × sigma` (2 °C) for `degraded_hold_s` (60 s). | All conditions clear for `recovery_hold_s` (60 s). |
 | `TRUSTED` | Default. | — |
 

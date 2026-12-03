@@ -35,3 +35,8 @@ services:
   recorder:
     <<: *python-service
     command: ["python", "-m", "firesafety.recorder"]
+
+  # All agents; rebuilds them for every new run (decision engine from DECISION_ENGINE).
+  runtime:
+    <<: *python-service
+    command: ["python", "-m", "firesafety.runtime"]
