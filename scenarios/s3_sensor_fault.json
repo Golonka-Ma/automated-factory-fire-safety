@@ -1,0 +1,21 @@
+{
+  "scenario_id": "S3",
+  "name": "Faulty temperature sensor T1 on M1",
+  "description": "T1 drifts +1 degC/min from 60 s to 300 s (deviation then stays at 4 degC), then reports random spikes 50-150 degC from 480 s with probability 0.9 per sample. T2 and T3 stay correct. The Diagnostic Agent degrades and then quarantines T1; no action and no false alarm.",
+  "duration_s": 900,
+  "faults": [
+    { "t": 60, "until": 300, "node": "B1.M1.T1", "type": "drift", "rate_per_min": 1.0 },
+    { "t": 480, "node": "B1.M1.T1", "type": "spikes", "low": 50, "high": 150, "probability": 0.9 }
+  ],
+  "expected": {
+    "must": [
+      { "type": "verdict", "node": "B1.M1.T1", "value": "DEGRADED", "within": [220, 290] },
+      { "type": "verdict", "node": "B1.M1.T1", "value": "QUARANTINED", "within": [480, 500] }
+    ],
+    "must_not": [
+      { "type": "command" },
+      { "type": "zone_state", "value": "PREVENTION" },
+      { "type": "machine_level", "target": "B1.M1", "at_least": "WARNING" }
+    ]
+  }
+}

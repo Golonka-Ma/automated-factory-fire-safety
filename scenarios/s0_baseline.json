@@ -1,0 +1,19 @@
+{
+  "scenario_id": "S0",
+  "name": "Baseline: normal operation with a planned overload of M3",
+  "description": "All machines run normally. M3 runs a planned overload 300-900 s (load 1.4, symmetric phases) with a slow temperature rise of 3.3 degC/min. No action is expected.",
+  "duration_s": 1800,
+  "trajectories": [
+    { "target": "B1.M3", "param": "load",       "interp": "step", "keyframes": [[0, 1.0], [300, 1.4], [900, 1.0]] },
+    { "target": "B1.M3", "param": "duty_state", "interp": "step", "keyframes": [[0, "running"], [300, "overload"], [900, "running"]] },
+    { "target": "B1.M3", "param": "t_body",     "keyframes": [[0, 47], [300, 47], [900, 80], [1500, 50]] }
+  ],
+  "expected": {
+    "must": [],
+    "must_not": [
+      { "type": "command" },
+      { "type": "zone_state", "value": "PREVENTION" },
+      { "type": "zone_state", "value": "ESCALATION" }
+    ]
+  }
+}

@@ -210,7 +210,7 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
 | `dead` | — | No samples and no heartbeat. |
 | `link` | `rssi_dbm`, `packet_loss_pct`, `battery_pct` (each optional) | Overrides the reported link quality. |
 
-`sim/control` with `action = inject_fault` uses the same structure; `t` is replaced by the current simulation time.
+`drift`, `spikes` and `stuck` are supported on temperature nodes only (scenario validation rejects them elsewhere); `dead` and `link` work on every node. `sim/control` with `action = inject_fault` uses the same structure; `t` is replaced by the current simulation time.
 
 ### 5.3. Expected Items
 

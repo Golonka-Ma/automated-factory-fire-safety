@@ -1,3 +1,21 @@
+x-python-service: &python-service
+  build: .
+  depends_on:
+    - mosquitto
+  environment:
+    MQTT_HOST: mosquitto
+    MQTT_PORT: "1883"
+    SIM_SPEED: ${SIM_SPEED:-1.0}
+    DECISION_ENGINE: ${DECISION_ENGINE:-deterministic}
+    CONFIG_DIR: /app/config
+    SCENARIOS_DIR: /app/scenarios
+    RUNS_DIR: /app/runs
+  volumes:
+    - ./config:/app/config:ro
+    - ./scenarios:/app/scenarios:ro
+    - ./runs:/app/runs
+  restart: unless-stopped
+
 services:
   mosquitto:
     image: eclipse-mosquitto:2
@@ -7,3 +25,13 @@ services:
     volumes:
       - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
     restart: unless-stopped
+
+  # Service mode: idle clock, waits for sim/control (load, start, ...).
+  simulator:
+    <<: *python-service
+    command: ["python", "-m", "firesafety.sim"]
+
+  # Records every message of the current run to runs/<run_id>.jsonl.
+  recorder:
+    <<: *python-service
+    command: ["python", "-m", "firesafety.recorder"]
