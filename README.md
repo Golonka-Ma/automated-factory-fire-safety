@@ -2,7 +2,7 @@
 
 Academic prototype of a multi-agent system (MAS) for early fire-precursor detection and autonomous prevention in an automated factory (Industry 5.0). The project compares two ways of designing the decision layer of the same system: classical rule-based agents (finite state machines) and LLM-based agents built with LangGraph.
 
-> **Status:** planning. The implementation follows [docs/PLAN.md](docs/PLAN.md).
+> **Status:** Stage 1 (deterministic engine, phases P0–P7) is implemented; Stage 2 (LangGraph) is next. The implementation follows [docs/PLAN.md](docs/PLAN.md).
 
 ## Overview
 
@@ -54,10 +54,77 @@ Runtime components (Docker Compose): Mosquitto (MQTT broker), a Python simulator
 
 ## Getting Started
 
-Setup and run instructions will be added with the first implementation phase (P0 in [docs/PLAN.md](docs/PLAN.md)). Planned entry points:
+### Prerequisites
+
+* **Git**
+* **Docker** with Compose: Docker Desktop on Windows and macOS, Docker Engine with the Compose plugin on Linux.
+* **uv**, which installs Python 3.12+ and every dependency, so no system Python is needed:
+  * Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+  * macOS and Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+
+  Install uv globally, not inside a virtual environment. Afterwards, open a new terminal and check it with `uv --version`.
+
+Ports used on the host: 1883 (MQTT), 9001 (MQTT over WebSockets, used by the dashboard), 1880 (Node-RED).
+
+### 1. Clone and install
 
 ```text
-docker compose up                                   # broker, simulator, agents, recorder, Node-RED
-http://localhost:1880/ui/                           # dashboard
-uv run python -m firesafety.bench run --scenarios S1 --seeds 1-10 --engine deterministic --speed 10
+git clone https://github.com/Golonka-Ma/automated-factory-fire-safety.git
+cd automated-factory-fire-safety
+uv sync
 ```
+
+`uv sync` creates `.venv/` with Python and all dependencies. Run every Python command through `uv run`; activating the environment is not needed. Copying `.env.example` to `.env` is optional, because every variable has a default ([docs/CONFIG_REFERENCE.md](docs/CONFIG_REFERENCE.md) §1).
+
+### 2. Run the system with the dashboard
+
+```text
+docker compose --profile ui up -d --build
+```
+
+This starts the broker, simulator, agent runtime, recorder and Node-RED.
+
+* **Dashboard:** http://localhost:1880/ui/. Choose a scenario (e.g. `S1`), a seed and a speed, then press **Load and start**. The page shows block and machine states, sensor verdicts, a live chart, the event log, the A4 banner with the veto button, and the fire-brigade brief.
+* **Node-RED editor:** http://localhost:1880/. The **MQTT Flow** tab shows the messages of every layer.
+* **Run logs:** `runs/<run_id>.jsonl`.
+* **Stop everything:** `docker compose --profile ui down`.
+
+Without `--profile ui`, Node-RED is not started. Runs can then be started with the bench (step 4).
+
+### 3. Run the tests
+
+The bench and the integration tests start their own simulator, runtime and recorder for every run. **Only the broker may be running.** If the full stack from step 2 is up, stop those three services first. Otherwise two simulators and two sets of agents serve the same run:
+
+```text
+docker compose stop simulator runtime recorder      # if step 2 is running
+docker compose up -d mosquitto                       # otherwise: start the broker only
+```
+
+Then:
+```text
+uv run ruff check . && uv run ruff format --check .    # lint
+uv run pytest -m "not integration"                     # unit tests, no broker needed
+uv run pytest -m "integration and not slow" -rs        # quick integration tests (minutes)
+uv run pytest -m slow -rs                              # full scenario batches (about 2.5 h)
+```
+
+Node-RED may keep running during bench runs; the dashboard then shows them live. `tests/integration/test_nodered_ui.py` is skipped when Node-RED is not running.
+
+### 4. Benchmark runs
+
+```text
+uv run python -m firesafety.bench run --scenarios S0,S1,S2,S2-veto,S3,S4 --seeds 1-10 --engine deterministic --speed 10 --batch det-baseline
+uv run python -m firesafety.bench replay --runs results/det-baseline --agent zone --engine deterministic
+uv run python -m firesafety.bench check runs/<run_id>.jsonl
+```
+
+* **`run`** writes `results/<batch>/summary.md` (tables per scenario and engine), `runs.csv` (one row per run) and `runs.txt`. Several `run` calls with the same `--batch` add their runs to one report.
+* **`replay`** feeds the recorded decision contexts to a decider and reports the agreement.
+* **`check`** evaluates one run log against its scenario.
+
+### Troubleshooting
+
+* **`uv` not found:** open a new terminal. In VS Code, a virtual environment activated automatically may hide the global `uv`; use a terminal where `uv --version` works.
+* **Docker cannot pull an image:** check the connection to Docker Hub with `docker pull eclipse-mosquitto:2`.
+* **The dashboard shows "disconnected":** the browser connects to `ws://<host>:9001`; the `mosquitto` service must be running and port 9001 reachable.
+* **Integration runs fail with strange timing:** check that no compose `simulator`, `runtime` or `recorder` is running at the same time (`docker compose ps`).
