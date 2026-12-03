@@ -161,8 +161,8 @@ async def test_runtime_rebuilds_agents_and_ticks_them() -> None:
     runtime = Runtime(bus, CONFIG, Settings.from_env({}))
     await runtime.start()
     first_agents = runtime.agents
-    # 5 machines x 3 readers + 2 blocks x 3 readers + diagnostic
-    assert len(first_agents) == 22
+    # 5 machines x 3 readers + 2 blocks x 3 readers + diagnostic + 5 machine + 2 zone + suppression agents
+    assert len(first_agents) == 30
 
     def clock(run_id: str, t: float) -> SimClockMessage:
         fields = {"state": ClockState.RUNNING, "speed": 1.0}
