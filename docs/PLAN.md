@@ -24,7 +24,253 @@ For the simulation prototype, the following simplifications relative to the full
   * **Simplified Suppression:** The system does not control extinguishing agent physics. The agents' task is to correctly locate the source (`fire_origin`) and issue a `suppress` command. Upon receiving the command, the simulator automatically starts decaying parameters (unless the scenario assumes Li-ion cell *thermal runaway*).
   * **Stochastic Worker Model:** No real-time position tracking. The simulator periodically publishes the number of people in a zone and random events (`man_down_flag = true` low probability or getting lost in the zone during evacuation).
 
+# Design Document and Implementation Plan: Fire Detection and Prevention System (MAS / LangGraph + Node-RED)
 
+**Document Version:** 3.0 (Two-Stage Prototype Roadmap: Pure Python FSM vs. LangGraph Edge-LLM Benchmark)  
+**Purpose:** Technical specification for implementing AI Coding Agents and the development team.  
+**Tech Stack:** Python 3.11+ (All Operational, Deterministic & Agentic Logic), Node-RED (MQTT Flow Visualizer, Environment Simulator & WebSocket Dashboard Bridge), Eclipse Mosquitto (MQTT), LangGraph, LangChain, Ollama (Edge-sized models for AMD RX 6800 16GB), Pydantic v2, Docker Compose.
+
+---
+
+## 1. Project Analysis and Prototype Scope
+
+### 1.1. System Objective
+The system implements the *Ubiquitous Computing* paradigm in an automated factory (Industry 5.0). Instead of reacting to an open fire, the system detects fire precursors (gases: $O_3, CO, H_2$, leakage current, phase asymmetry, gradient $\Delta T/\Delta t$) and takes autonomous preventive actions (derating, power isolation, local micro-suppression, HVAC containment), escalating the incident to the factory level and emergency services (PSP) only in the event of local action failure.
+
+### 1.2. Two-Stage Development & Research Methodology
+The project is structured into two sequential implementation stages designed for an objective comparative benchmark (measuring **detection effectiveness/accuracy** and **reaction latency** across scenarios S1–S4):
+
+* **Stage 1 — Pure Python Deterministic Prototype (`DECISION_ENGINE=deterministic`):**
+  * 100% deterministic multi-agent system built in pure Python.
+  * All state storage, sliding windows, threshold rules (Section 3.3 of specification), and finite state machines (FSM: `OBSERVATION` $\rightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`) reside in Python memory.
+  * Node-RED operates strictly as a non-intrusive MQTT plugin: generating raw simulated sensor streams, visualizing inter-agent message flows, and displaying state/metrics on the web dashboard.
+* **Stage 2 — LangGraph Port of Decision Agents (`DECISION_ENGINE=langgraph`):**
+  * **Shared Deterministic Foundation (Reused 1:1 from Stage 1):** Trivial/high-frequency DSP tasks—such as raw data ingestion, noise filtering, gradient calculation ($\Delta T/\Delta t$), and $3\sigma$ sensor health diagnostics—remain pure deterministic Python classes (`Perception` & `Horizontal` layers).
+  * **LangGraph Decision Layer:** High-level decision agents (`MachineAgent`, `ZoneAgent`, `FactoryAgent`, `FireSupportAgent`) are ported to **LangGraph** (`StateGraph`) modeling the exact same state transitions (`OBSERVATION` $\rightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`), augmented with **LangChain Tools** allowing agents to actively query neighbor machine states, historical sensor trends, and factory topology before acting.
+  * **Edge Hardware Target (AMD RX 6800, 16 GB VRAM):** Models served via Ollama must be lightweight, edge-compatible models (e.g., `qwen2.5:3b`, `qwen2.5:7b-instruct-q4_K_M`, `llama3.2:3b`, or `phi3.5:3.8b`) with ROCm acceleration, reflecting realistic factory Edge Gateway constraints.
+
+### 1.3. Strict Architectural Boundary: Python vs. Node-RED
+* **Operational & Decision-Making Logic (100% Python `mas-runtime`):** All DSP filtering, anomaly detection ($3\sigma$), FSM state transitions, LangGraph reasoning, and crisis coordination **must be implemented exclusively in Python**. Node-RED must **never** contain threshold rules, state transitions, or safety logic.
+* **Node-RED Scope (Strictly Two Purposes):**
+  1. **Visualizing MQTT Data Flows Between Python Agents:** Live, inspectable flow tabs (`debug` nodes, `node.status` badges, and telemetry taps) mapping how messages propagate across layers (`raw/...` $\rightarrow$ `block/...` $\rightarrow$ `health/...` $\rightarrow$ `factory/...` $\rightarrow$ `cmd/...` $\rightarrow$ `ack/...`).
+  2. **Extracting Simulation & Telemetry Data for the Dashboard:** Running the physical environment/scenario simulator, recording reaction timestamps for latency benchmarking, aggregating state snapshots, and streaming them via WebSocket to the standalone web dashboard.
+
+### 1.4. Simplifying Assumptions (Scope Excluded from Implementation)
+* **No Computer Vision (CV):** Image analysis and video streams are omitted. Only raw scalar signals (temperature, gases, voltages/currents) are simulated.
+* **Ideal Actuators (Mock PLC):** Safety PLC hardware layer is assumed absent. Every `cmd/.../{derate,isolate,suppress,containment}` command sent by a Python agent is immediately acknowledged (`ack/...` with status `DONE`) by the Node-RED simulator.
+* **Simplified Evacuation:** No pathfinding/A* algorithms. Python's `EvacuationAgent` publishes only a list of dangerous zones to avoid (`avoid_zones[]`) and monitors headcount balance.
+* **Simplified Suppression:** The Node-RED simulator reacts to `suppress` commands by decaying physical parameters according to active scenario rules (unless the scenario simulates Li-ion cell *thermal runaway* in S2).
+* **Stochastic Worker Model:** Simulated inside Node-RED; periodically publishes zone occupancy and random `man_down_flag = true` events during evacuation.
+
+---
+
+## 2. System Architecture and Communication Topology
+
+### 2.1. Infrastructure Components (Docker Compose)
+The architecture consists of **4 containers**:
+1. **`mosquitto`**: MQTT Broker (port `1883`, WebSockets `9001`) serving as the Event Bus for all layers.
+2. **`node-red`**: Visualization & Simulation environment built exclusively with **core nodes** (no third-party `node-red-dashboard` required):
+   * **Tab 1 — Environment Simulator & Scenario Player:** Generates high-frequency raw telemetry (`raw/...`), interpolates scenario trajectories (S1–S4), injects sensor faults upon UI trigger, and updates physical state when Python agents publish `cmd/#`.
+   * **Tab 2 — Inter-Agent MQTT Flow Visualizer:** Subscribes to every MQTT layer (`raw/#`, `block/+/machine/+/+`, `health/#`, `block/+/status`, `factory/#`, `cmd/#`, `ack/#`, `emergency/#`) arranged left-to-right in architectural order with live `node.status` indicators and toggleable `debug` nodes.
+   * **Tab 3 — Dashboard Data Extractor, Benchmark Logger & WebSocket Bridge:** Extracts simulation states, Python agent outputs, and reaction-time metrics (`t_anomaly_start` vs. `t_first_cmd_ack`) into `flow` context, pushing updates over WebSocket (`/ws/factory`), while serving standalone UI files (`index.html`, `styles.css`, `app.js`) and `POST /api/sim`.
+3. **`ollama`**: Local LLM server configured for AMD ROCm (`HSA_OVERRIDE_GFX_VERSION=10.3.0` for RX 6800) running edge-sized quantized models (`3B`–`7B` parameters, `< 6 GB` VRAM footprint) on port `11434`.
+4. **`mas-runtime`**: Python process executing **all** operational, deterministic, and LangGraph agent logic.
+
+### 2.2. Agent Class Hierarchy & Code Reuse Split (Python `mas-runtime`)
+All agents inherit from `BaseAgent` (`src/agents/base_agent.py`), which handles MQTT pub/sub, UUIDv7 message headers, and simulation clock synchronization (`sim/clock`).
+
+#### Shared Deterministic Core (~75% of Python codebase — identical in Stage 1 & Stage 2):
+* **Perception Layer (`src/agents/perception/`):**
+  * `EnergyReaderAgent`: Processes raw samples $I_1, I_2, I_3, U_1, U_2, U_3$, calculates `phase_asymmetry`, `i_leak`, detects `arc_flag`.
+  * `TemperatureReaderAgent`: Buffers samples in sliding window, applies median spike filter, calculates `t_max`, `t_avg`, and `dT_dt` ($^\circ\text{C/min}$).
+  * `GasPrecursorReaderAgent`: Aggregates $CO, CO_2, O_3, H_2$ readings and `smoke_obscuration`.
+  * `AirflowReaderAgent`: Processes ventilation data (`v_air`, `direction`, `hvac_mode`).
+  * `WorkerTrackerAgent`: Aggregates raw zone presence events (`occupancy_count`) and `man_down_flag`.
+* **Horizontal Layer (`src/agents/horizontal/`):**
+  * `DiagnosticAgent`: Monitors `heartbeat`, `rssi`, and neighbor deviations ($>3\sigma$). Issues verdicts (`TRUSTED`, `DEGRADED`, `QUARANTINED`, `DEAD`) and calculates `substitute_value`.
+* **Crisis Execution Layer (`src/agents/crisis/`):**
+  * `SuppressionAgent`, `EvacuationAgent`: Execute deterministic safety actuation and headcount tracking upon receiving `cmd/...` or `factory/emergency`.
+
+#### Swappable Decision Layer (~25% of Python codebase — switched via `DECISION_ENGINE`):
+* **Stage 1 (`src/agents/deterministic/`):**
+  * `DeterministicMachineAgent`: Pure Python rule engine evaluating `thresholds.yaml`, sensor health verdicts, and `duty_state == "overload"` adaptive rules.
+  * `DeterministicZoneAgent`: Pure Python FSM managing `OBSERVATION` $\leftrightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`, 2-of-N voting for A3 suppression, and `60s`/`120s` timers.
+  * `DeterministicFactoryAgent` & `DeterministicFireSupportAgent`: Global state aggregation, A4 `30s` operator countdown, and template-based PSP brief generation.
+* **Stage 2 (`src/agents/langgraph_llm/`):**
+  * `LangGraphMachineAgent`, `LangGraphZoneAgent`, `LangGraphFactoryAgent`, `LangGraphFireSupportAgent`: Wrap a compiled LangGraph `StateGraph` modeling the exact same state machine (`OBSERVATION`, `PREVENTION`, `ESCALATION`) and risk levels (`NORMAL`, `NOTICE`, `WARNING`, `CRITICAL`).
+  * **Active Sensor & Neighbor Query Tools (`tools.py`):** Unlike passive deterministic agents, LangGraph agents are equipped with read-only inspection tools (e.g., `query_sensor_history(machine_id, metric, window_sec)`, `inspect_neighbor_machines(block_id)`, `check_diagnostic_verdicts(block_id)`) alongside idempotent action tools (`dispatch_machine_command`, `set_hvac_containment`) to actively investigate anomalies before committing to high-cost A2/A3 actions.
+
+---
+
+## 3. Project Directory Structure
+
+```text
+fire-prevention-mas/
+├── docker-compose.yml              # Orchestration: Mosquitto, Node-RED, Ollama (ROCm), MAS-Runtime
+├── pyproject.toml                  # Python dependencies (langgraph, langchain-ollama, paho-mqtt, pydantic, numpy)
+├── .env.example                    # Configuration (MQTT_HOST, DECISION_ENGINE, OLLAMA_MODEL)
+├── README.md                       # Setup, ROCm GPU config, and benchmark execution guide
+│
+├── infra/                          # Infrastructure & Node-RED configuration
+│   ├── mosquitto/
+│   │   └── mosquitto.conf          # Broker configuration (allow_anonymous true, websockets)
+│   └── nodered/
+│       ├── settings.js             # Configured with httpStatic: '/data/ui' to serve external UI files
+│       ├── flows.json              # Node-RED flows: Simulator, MQTT Flow Visualizer, Dashboard Bridge
+│       ├── scenarios/              # Scenario definitions mounted into Node-RED (/data/scenarios)
+│       │   ├── s1_arc_fault.json   # Arc fault in cabinet SZ-07 (Block B1) -> handled locally
+│       │   ├── s2_li_ion.json      # Cell thermal runaway in R-12 (Block B2) -> escalation & PSP
+│       │   ├── s3_sensor_fault.json# Drift & spikes of T1 sensor on M1 -> A1 quarantine
+│       │   └── s4_overload.json    # Planned overload vs M3 winding damage -> 70% derating
+│       └── ui/                     # Separated Frontend Files (served natively by Node-RED)
+│           ├── index.html          # Main Dashboard, Benchmark Metrics & Simulator Control HTML
+│           ├── styles.css          # Dark industrial theme, responsive grid, status badges
+│           └── app.js              # WebSocket client, Canvas charts, latency table, REST API triggers
+│
+├── config/                         # Declarative factory & threshold configuration for Python MAS
+│   ├── factory_topology.yaml       # Definition of blocks (B1, B2), machines (SZ-07, R-12, M1, M3)
+│   └── thresholds.yaml             # NOTICE, WARNING, CRITICAL thresholds (used strictly by Python)
+│
+├── src/                            # Python Multi-Agent System (ALL operational & decision logic)
+│   ├── common/
+│   │   ├── __init__.py
+│   │   ├── schemas.py              # Pydantic v2 models for raw readings, MQTT messages, and state store
+│   │   ├── enums.py                # RiskLevel, SystemState, FireClass, HealthVerdict, AuthorityLevel
+│   │   ├── mqtt_client.py          # Asynchronous MQTT wrapper with UUIDv7 support
+│   │   ├── state_store.py          # Thread-safe in-memory state & rolling history store (used by FSM & LG tools)
+│   │   └── config_loader.py        # Loading YAML and environment variables
+│   │
+│   ├── agents/
+│   │   ├── base_agent.py           # Base class BaseAgent (lifecycle, MQTT subscriptions, sim/clock sync)
+│   │   ├── perception/             # Shared Stage 1 & 2: Energy, Temperature, Gas, Airflow, Worker Readers
+│   │   ├── horizontal/             # Shared Stage 1 & 2: DiagnosticAgent (3-sigma statistics, quarantine)
+│   │   ├── deterministic/          # Stage 1: Deterministic Machine, Zone, Factory, FireSupport Agents
+│   │   ├── langgraph_llm/          # Stage 2: LangGraph StateGraphs, Sensor Query Tools & Edge-LLM Agents
+│   │   └── crisis/                 # Shared Stage 1 & 2: SuppressionAgent, EvacuationAgent
+│   │
+│   └── main.py                     # Agent registry instantiating the system per DECISION_ENGINE
+│
+└── tests/                          # Unit, integration, and benchmark comparison tests
+    ├── test_schemas.py
+    ├── test_perception_agents.py
+    └── test_benchmark_e2e.py       # Automated runner comparing Deterministic vs. LangGraph latency & accuracy
+```
+
+---
+
+## 4. Node-RED Architecture: MQTT Flow Visualization & Dashboard Data Extraction
+
+Node-RED uses **zero external dashboard plugins** and contains **zero operational/decision rules**. Everything runs on built-in core nodes (`inject`, `function`, `mqtt in`, `mqtt out`, `http in`, `http response`, `file in`, `websocket out`, `link in/out`, `debug`).
+
+### 4.1. Separating UI Files from `flows.json`
+1. **`docker-compose.yml`** mounts `./infra/nodered/ui` to `/data/ui` and `./infra/nodered/scenarios` to `/data/scenarios` inside the `node-red` container.
+2. **`infra/nodered/settings.js`** enables static asset serving:
+   ```javascript
+   httpStatic: '/data/ui',
+   httpStaticRoot: '/ui/', // Serves /data/ui/styles.css at http://localhost:1880/ui/styles.css
+   ```
+3. **Entry Route (`GET /factory`)**:
+   * `http in` (`GET /factory`) $\rightarrow$ `file in` (`/data/ui/index.html`) $\rightarrow$ `http response` (`Content-Type: text/html; charset=utf-8`).
+
+### 4.2. Tab 1: Environment Simulator & Scenario Player (`tab_sim`)
+* **Scenario & Fault Control (`POST /api/sim`)**:
+  * `{ "action": "scenario", "value": "S1|S2|S3|S4|NORMAL" }` — loads scenario JSON from `/data/scenarios/` via `file in` + `json` node, records `anomaly_start_sim_time` for benchmarking, and initializes `global.sim`.
+  * `{ "action": "speed", "value": 1|2|5|10 }` — adjusts simulation time step $\Delta t_{sim} = \Delta t_{real} \times \text{speed\_multiplier}$.
+  * `{ "action": "inject", "value": "SPIKE|STALE|OUT_OF_RANGE|GARBAGE|MAN_DOWN" }` — pushes one-off raw anomalies into `sim.queue` to test Python Reader/Diagnostic agents.
+  * `{ "action": "veto" }` / `{ "action": "reset" }` — publishes operator inputs to `sim/control` for Python `FactoryAgent`.
+* **5 Hz Telemetry Generator (`inject` every `0.2s`)**: Advances `sim.sim_time_sec`, interpolates trajectories ($O_3, CO, H_2, T_{base}, I_{base}, I_{leak}$) with Gaussian noise, and publishes to `raw/block/<b>/machine/<m>/sensors`, `raw/block/<b>/zone/sensors`, and `sim/clock`.
+* **Actuator Physics Response (`mqtt in` on `cmd/#`)**: Updates physical state in `global.sim` upon receiving Python commands and publishes `ack/<scope>/<target>/<action>` (`{"status": "DONE"}`).
+
+### 4.3. Tab 2: Inter-Agent MQTT Flow Visualizer (`tab_mqtt_viz`)
+Dedicated purely to **observability of MQTT traffic between Python agents**, arranged in 5 columns matching the MAS hierarchy:
+1. **Column 1 — Raw Simulator Output:** `raw/#` $\rightarrow$ `node.status` badge + `debug` node.
+2. **Column 2 — Python Perception Layer:** `block/+/machine/+/energy`, `temperature`, `gases`, `block/+/airflow/+`, `block/+/employee/+` $\rightarrow$ `node.status` badge + `debug` node.
+3. **Column 3 — Python Horizontal Layer:** `health/+/verdict` $\rightarrow$ `node.status` badge (`TRUSTED` green, `DEGRADED` yellow, `QUARANTINED`/`DEAD` red) + `debug` node.
+4. **Column 4 — Python Local & Global Decision Agents:** `block/+/machine/+/status`, `block/+/status`, `factory/#` $\rightarrow$ `node.status` badge (`RiskLevel`, `SystemState`, LLM `reasoning` summary) + `debug` node.
+5. **Column 5 — Python Commands, ACKs & Crisis:** `cmd/#`, `ack/#`, `emergency/#` $\rightarrow$ `node.status` badge + `debug` node.
+
+All branches forward messages via `link out` to Tab 3.
+
+### 4.4. Tab 3: Dashboard Data Extractor, Benchmark Tracker & WebSocket Bridge (`tab_bridge`)
+* Aggregates incoming MQTT messages from Tab 2 (`link in`) into a normalized `flow` state snapshot (`sim_clock`, `machines`, `blocks`, `health_verdicts`, `factory_state`, `active_commands`, `psp_brief`, `event_log`, and rolling chart series).
+* **Benchmark Metrics Extractor:** Automatically measures and records key comparison metrics per scenario run:
+  * `time_to_notice_sec` / `time_to_warning_sec` / `time_to_critical_sec` (in `sim_time_sec`)
+  * `first_action_latency_ms` (wall-clock inference/decision latency from threshold breach to `cmd/...` publication)
+  * `false_alarm_count` (specifically tracked during `S3` sensor fault and `S4` planned overload)
+  * `llm_tool_calls_count` & `llm_tokens_per_sec` (in `langgraph` mode)
+* Streams the JSON snapshot at 1 Hz (and on state transitions) via `websocket out` (`/ws/factory`).
+
+---
+
+## 5. Stage 2 LangGraph Architecture & Edge-LLM Optimization (RX 6800 16 GB)
+
+To ensure fair comparison with Stage 1 while running smoothly on an **AMD RX 6800 (16 GB VRAM)**:
+
+1. **Same State Graph Topology:** Each `LangGraph*Agent` implements a `StateGraph` whose nodes and conditional edges mirror the exact states of the deterministic specification (`OBSERVATION` $\rightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`), ensuring identical state semantics on MQTT topics.
+2. **Event-Driven Gate (Zero Idle LLM Overhead):**
+   * `LangGraphMachineAgent` and `LangGraphZoneAgent` do **not** invoke Ollama every 1 second when the factory is calm.
+   * A fast Python pre-filter checks if all readings are `< 0.8 * NOTICE` and no `DEGRADED`/`QUARANTINED` verdicts or neighbor alerts exist. If calm, it immediately emits `NORMAL` / `OBSERVATION` in `< 1 ms`.
+   * Once any indicator crosses `0.8 * NOTICE` or a state transition is candidate, the agent enters its LangGraph `StateGraph`.
+3. **Active Sensor & Context Query Tools (`src/agents/langgraph_llm/tools.py`):**
+   * Backed by `InMemoryStateStore` (`src/common/state_store.py`), the LLM can invoke lightweight read tools during its reasoning step:
+     * `get_machine_telemetry_window(block_id, machine_id, seconds=30)`: Retrieves recent filtered trends ($\Delta T/\Delta t$, $O_3$, $CO$, $H_2$, $I_{leak}$) to verify whether an anomaly is rising or stabilizing.
+     * `get_zone_peer_statuses(block_id)`: Checks neighboring machines and zone airflow in the same block (e.g., to distinguish localized cabinet arcing in `SZ-07` from general block heating or cross-machine smoke propagation).
+     * `get_sensor_health_report(block_id, machine_id)`: Inspects `DiagnosticAgent` verdicts (`TRUSTED`, `DEGRADED`, `QUARANTINED`) so the LLM ignores quarantined sensors.
+   * Action tools (`issue_derate_command`, `issue_isolate_command`, `issue_suppress_command`, `issue_containment_command`) are strictly idempotent and bound to the agent's authority level (`A2`/`A3`).
+4. **Edge Model Selection (Ollama + ROCm):**
+   * Primary model: `qwen2.5:7b-instruct-q4_K_M` (~4.7 GB VRAM) or `qwen2.5:3b` (~2.0 GB VRAM) for ultra-low latency (`< 400 ms` per decision turn on RX 6800), using `temperature=0.0` and Pydantic structured outputs (`with_structured_output`).
+
+---
+
+## 6. Implementation Plan (Two-Stage Execution Roadmap)
+
+### Stage 1: Pure Python Deterministic System + Node-RED Flow Visualizer & Simulator
+
+#### Phase 1.1: Infrastructure, Node-RED Setup & Declarative Scenarios
+1. Create `docker-compose.yml` (`mosquitto`, `node-red` with `/data/ui` and `/data/scenarios` mounts, `mas-runtime`, and `ollama` profile).
+2. Configure `infra/nodered/settings.js` (`httpStatic: '/data/ui'`, `httpStaticRoot: '/ui/'`).
+3. Create declarative scenario JSON files in `infra/nodered/scenarios/` (`s1_arc_fault.json`, `s2_li_ion.json`, `s3_sensor_fault.json`, `s4_overload.json`) plus `config/factory_topology.yaml` and `config/thresholds.yaml`.
+
+#### Phase 1.2: Node-RED Simulator, MQTT Flow Visualizer & Standalone Web UI
+1. Implement standalone UI files in `infra/nodered/ui/` (`index.html`, `styles.css`, `app.js`) including the live **Benchmark Comparison Panel** (displaying detection times, reaction latency, and false alarm counters).
+2. Build `infra/nodered/flows.json` with:
+   * **Tab 1 (`Environment Simulator`)**: `POST /api/sim`, `file in` scenario loader, 5 Hz physics engine, and `cmd/#` actuator physics listener.
+   * **Tab 2 (`MQTT Inter-Agent Flow Visualizer`)**: Layer-by-layer `mqtt in` subscribers with live `node.status` badges and debug taps.
+   * **Tab 3 (`Dashboard Data Bridge & Web UI`)**: `link in` state & benchmark extractor, 1 Hz `websocket out` (`/ws/factory`), and `GET /factory` static route.
+
+#### Phase 1.3: Python Shared Core, Perception, Horizontal & Deterministic Agents
+1. Implement `src/common/` (`enums.py`, `schemas.py`, `mqtt_client.py`, `state_store.py`, `config_loader.py`).
+2. Implement `BaseAgent` synchronized with `sim/clock` (`sim_time_sec`).
+3. Implement shared deterministic Perception Readers (`Energy`, `Temperature`, `GasPrecursor`, `Airflow`, `WorkerTracker`) and `DiagnosticAgent` ($3\sigma$ quarantine).
+4. Implement Stage 1 deterministic decision agents (`DeterministicMachineAgent`, `DeterministicZoneAgent`, `DeterministicFactoryAgent`, `DeterministicFireSupportAgent`) and Crisis agents (`SuppressionAgent`, `EvacuationAgent`).
+5. Run all 4 scenarios (`S1`–`S4`) in `DECISION_ENGINE=deterministic` mode and record baseline effectiveness and reaction-time metrics.
+
+---
+
+### Stage 2: LangGraph Decision Layer Port & Comparative Benchmark
+
+#### Phase 2.1: Edge-LLM Gateway & Sensor Inspection Tools
+1. Configure `ollama` container with ROCm support for AMD RX 6800 and pull lightweight edge models (`qwen2.5:7b-instruct-q4_K_M`, `qwen2.5:3b`).
+2. Implement `src/agents/langgraph_llm/llm_factory.py` (deterministic `temperature=0.0`, Pydantic structured outputs) and `tools.py` (sensor history/neighbor query tools + idempotent MQTT actuation tools).
+
+#### Phase 2.2: LangGraph StateGraph Agents
+1. Implement `LangGraphMachineAgent`, `LangGraphZoneAgent`, `LangGraphFactoryAgent`, and `LangGraphFireSupportAgent` modeling the Stage 1 state graph (`OBSERVATION` $\rightarrow$ `PREVENTION` $\rightarrow$ `ESCALATION`) with the Event-Driven Gate.
+2. Stream LLM `reasoning` and tool-call traces to MQTT (`block/<b>/machine/<m>/status`, `block/<b>/status`) so they appear live in Node-RED Tab 2 and the Web UI feed.
+
+#### Phase 2.3: Comparative Evaluation (`Deterministic` vs. `LangGraph`)
+1. Execute identical runs of `S1`–`S4` (plus injected fault tests) in `DECISION_ENGINE=langgraph` mode across `3B` and `7B` edge models.
+2. Compare Stage 1 vs. Stage 2 metrics captured by Node-RED's Benchmark Extractor:
+   * **Effectiveness:** True positive rate on `S1`/`S2`, false positive suppression on `S3` (sensor fault) and `S4` (planned overload), and appropriateness of selected actions (`derate`, `isolate`, `suppress`, `containment`).
+   * **Reaction Time:** Simulation time to state transition (`sim_time_sec`) and wall-clock inference latency (`ms`).
+
+---
+
+## 7. Implementation Best Practices
+
+* **Zero Decision Logic in Node-RED:** Never implement threshold comparisons, sensor voting, state machines, or safety interlocks inside Node-RED `function` nodes. Node-RED is strictly a simulator, MQTT traffic visualizer, and dashboard data bridge.
+* **Simulation Clock Synchronization (`sim/clock`):** All time windows in Python Reader Agents ($\Delta T/\Delta t$) and FSM/LangGraph timers (`60s` CRITICAL escalation, `30s` A4 operator countdown) must rely on `sim_time_sec` published by Node-RED rather than wall-clock `time.time()`, while wall-clock timestamps are logged separately to measure LLM inference latency.
+* **Clean Layer Separation:** Higher-layer Python agents (`MachineAgent`, `ZoneAgent`) never subscribe to `raw/...` topics; they consume only filtered 1 Hz streams published by Python Reader Agents (and query `InMemoryStateStore` via LangGraph tools in Stage 2).
+* **Edge VRAM Discipline (RX 6800 16 GB):** Instantiate a single shared `ChatOllama` client configuration across agents (`keep_alive="10m"`, `num_ctx=4096`) to prevent model reloading thrashing and keep VRAM usage well below 8 GB.
 ## 2. System Architecture and Communication Topology
 ### 2.1. Infrastructure Components (Docker Compose)
 
