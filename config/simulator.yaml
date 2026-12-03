@@ -1,0 +1,20 @@
+dt_s: 0.5
+raw_rate_hz: 2
+clock_period_s: 1
+heartbeat_period_s: 5
+plc_delay_s: 0.5
+noise_std: { temperature: 0.3, co: 0.3, co2: 5, o3: 2.0, h2: 0.3, smoke: 0.02, i: 0.2, u: 0.5, i_leak: 0.3, v_air: 0.05, direction: 2 }
+sensor_offsets: { T1: 0.0, T2: -0.4, T3: 0.3 }
+link_default: { rssi_dbm: -60, packet_loss_pct: 0.5, battery_pct: 90 }
+workers: { evacuation_period_s: 5, evacuation_per_period: 2 }
+hvac_containment: { v_air: 0.2, tau_s: 10 }
+machine_defaults:
+  cabinet:      { t_body: 38, load: 1.0, i_base: [15, 15, 15], u_base: [230, 230, 230], phase_imbalance_pct: 1.0, i_leak: 4, duty_state: running, co: 2, co2: 450, o3: 20, h2: 0, smoke: 0 }
+  motor:        { t_body: 47, load: 1.0, i_base: [40, 40, 40], u_base: [400, 400, 400], phase_imbalance_pct: 1.0, i_leak: 3, duty_state: running, co: 2, co2: 450, o3: 15, h2: 0, smoke: 0 }
+  battery_rack: { t_body: 25, load: 1.0, i_base: [10, 10, 10], u_base: [230, 230, 230], phase_imbalance_pct: 0.5, i_leak: 2, duty_state: running, co: 1, co2: 430, o3: 10, h2: 0, smoke: 0 }
+zone_defaults: { co: 1, h2: 0, smoke: 0, v_air: 1.2, direction: 90, hvac_mode: normal }
+
+
+
+
+

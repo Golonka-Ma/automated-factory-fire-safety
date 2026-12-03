@@ -131,7 +131,7 @@ MQTT in ─► Shell: validate ─► AgentMemory (ring buffers, 600 s sim)
 * Each decision trace records `sim_time_triggered`, `sim_time_applied` and `wall_ms`. The decision latency in simulation time is `sim_time_applied - sim_time_triggered`.
 
 **Run lifecycle.**
-* A run starts with `sim/control` `load` (+ `start`). `load` MAY carry a `run_id`; the bench always sends one (format of MQTT_CONTRACTS §1). Without it the simulator generates `<scenario>-<seed>-<yyyymmddThhmmss>`.
+* A run starts with `sim/control` `load` (+ `start`). `load` MAY carry a `load_run_id`; the bench always sends one (format of MQTT_CONTRACTS §1). Without it the simulator generates `<scenario>-<seed>-<yyyymmddThhmmss>`.
 * While no scenario is running, the simulator publishes `sim/clock` with `state = idle`, `run_id = ""` and `sim_time = 0` every 1 s (wall). Clients (dashboard) can always read the current clock.
 * Every Python service (runtime, recorder) MUST reset all run state when it sees a new `run_id` on `sim/clock`: the runtime rebuilds all agents from the topology (memory, timers, incidents, latches, verdicts), the recorder opens a new file.
 * **Readiness:** after subscribing, the runtime and the recorder publish `sim/ready` (`component`, `run_id`) and repeat it every 1 s (wall) until their run is running. The simulator started with `--autostart --wait-for recorder,runtime` starts the scenario only after it has received `sim/ready` from every listed component (timeout 30 s wall → exit with an error). Without `--autostart` the simulator starts on `sim/control start`.

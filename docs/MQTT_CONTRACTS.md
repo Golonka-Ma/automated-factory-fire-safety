@@ -10,6 +10,7 @@ Every payload described here is implemented as a Pydantic v2 model in `firesafet
 * **No retained messages.** Every run must start from a clean state.
 * Topic strings MUST be built only with helpers from `firesafety.common.topics`.
 * Ids: block `B1`, machine `SZ-07`, node `B1.SZ-07.T1`, incident `INC-<block>-<n>`, worker `W-<block>-<n>`. Run: `<scenario>-<seed>-<engine>-<yyyymmddThhmmss>` when created by the bench; the simulator generates `<scenario>-<seed>-<yyyymmddThhmmss>` when `load` has no `run_id`.
+* Machine references outside a machine topic (e.g. `SuppressionReport.target`, `ZoneAction.target`, scenario targets): `<block>.<machine>`, e.g. `B1.SZ-07`; block-level targets use the block id.
 * Agent ids (`src` field and `trace/<agent_id>`): `reader.<domain>.<block>.<machine|zone>`, `diagnostic`, `machine.<block>.<machine>`, `zone.<block>`, `factory`, `suppression`, `evacuation`, `fire_support`. Other publishers: `simulator`, `recorder`, `bench`, `dashboard`, `operator`.
 * Acknowledgement topic = `ack/` + the full original topic, e.g. `cmd/block/B1/machine/SZ-07/isolate` → `ack/cmd/block/B1/machine/SZ-07/isolate`, `act/block/B2/machine/R-12/discharge` → `ack/act/block/B2/machine/R-12/discharge`.
 
@@ -48,8 +49,8 @@ Measurement payloads (readers, statuses) also carry `quality` (float 0–1): rea
 | Topic | Publisher → Subscribers | Rate | Payload |
 |---|---|---|---|
 | `sim/clock` | simulator → all | 1 Hz (sim) while running; 1 Hz (wall) while idle | `scenario_id`, `state` (`idle`, `running`, `finished`), `speed`. While `idle`: `run_id = ""`, `sim_time = 0`. |
-| `sim/control` | dashboard, bench → simulator | on demand | `action` (`load`, `start`, `stop`, `set_speed`, `inject_fault`), `scenario_id`, `seed`, `speed`, `run_id` (optional, with `load`), `fault` (fault format: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §5) |
-| `sim/truth` | simulator → recorder only | on event | ground-truth markers (scenario events, injected faults). Agents MUST NOT subscribe. |
+| `sim/control` | dashboard, bench → simulator | on demand | `action` (`load`, `start`, `stop`, `set_speed`, `inject_fault`), `scenario_id`, `seed`, `speed`, `load_run_id` (optional, with `load`: id of the run to create; the envelope `run_id` is the current run), `fault` (fault format: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §5) |
+| `sim/truth` | simulator → recorder only | on event | `event` (e.g. `scenario_event`, `fault`, `effect`), `target`, `data`: ground-truth markers. Agents MUST NOT subscribe. |
 | `sim/ready` | runtime, recorder → simulator, bench | after subscribing, then every 1 s (wall) while idle | `component` (`runtime`, `recorder`), `run_id` (the run it is ready for, or `""`) |
 | `operator/veto` | dashboard, bench, scenario operator script → FactoryAgent | on demand | `request_id` (optional; without it the current pending A4 request is vetoed) |
 | `operator/reset` | dashboard, bench, scenario operator script → ZoneAgent, DiagnosticAgent | on demand | `target`: block id (zone reset, releases latched isolation and derating) or node id (sensor back in service) |

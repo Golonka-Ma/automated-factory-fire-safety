@@ -1,0 +1,67 @@
+machine_classes:                 # thermal thresholds per class [°C]
+  cabinet:      { t_max: { notice: 45, warning: 60 } }
+  motor:        { t_max: { notice: 75, warning: 90 } }
+  battery_rack: { t_max: { notice: 45, warning: 60 } }
+machine_indicators:              # common to all classes
+  dT_dt:           { notice: 2.0, warning: 5.0 }    # °C/min, group "thermal"
+  o3:              { notice: 80,  warning: 120 }    # ppb
+  co:              { notice: 10,  warning: 15 }     # ppm
+  h2:              { notice: 10 }                   # ppm, no WARNING level
+  smoke:           { notice: 0.5, warning: 2.0 }    # %/m
+  i_leak:          { notice: 10,  warning: 30 }     # mA
+  phase_asymmetry: { notice: 5,   warning: 10 }     # %
+critical:
+  t_max_confirmed: 120           # °C, needs >= 2 valid sensors
+  h2: 50                         # ppm
+  warning_no_improvement_s: 120
+  improvement_ratio: 0.9
+overload:                        # duty_state == overload and symmetric phases
+  t_max_offset: 15               # °C
+  dT_dt_factor: 2.0
+zone_indicators:
+  co:    { notice: 5,   warning: 10 }
+  h2:    { notice: 5,   warning: 10 }
+  smoke: { notice: 0.5, warning: 2.0 }
+calm: { ratio: 0.8, verdict_quiet_s: 30 }
+hysteresis_s: 30
+sources: { arc_recent_s: 10 }               # "electrical" confirmation source window
+risk_score: { scale: 60, max_below_critical: 84, min_critical: 85 }
+fire_origin_confidence_sources: 3          # confidence = min(1, active sources / 3)
+memory_s: 600                              # AgentMemory window
+zone:   { return_to_observation_s: 120, escalate_unresolved_critical_s: 60, derate_percent: 70 }
+factory: { a4_countdown_s: 30, man_down_escalation_s: 30, ineffective_suppression_s: 60 }
+suppression: { ack_timeout_s: 5 }
+fire_support: { brief_period_s: 10 }
+guards: { suppress_requires_confirmation: false }   # G5, ablation only (PLAN §5.9)
+diagnostics:
+  heartbeat_period_s: 5
+  dead_after_missed: 3
+  sigma: { temperature: 2.0 }
+  degraded_deviation_sigma: 1
+  degraded_hold_s: 60
+  quarantine_deviation_sigma: 3
+  quarantine_hold_s: 5
+  out_of_range_quarantine_count: 3
+  rssi_min_dbm: -85
+  packet_loss_max_pct: 10
+  battery_min_pct: 15
+  recovery_hold_s: 60
+  dead_recovery_s: 10
+  verdict_republish_s: 10
+readers: { median_window_s: 3, slope_window_s: 60, slope_min_span_s: 20, stale_after_s: 5, arc_latch_s: 1, buffer_s: 120, out_of_range_window_s: 30 }
+plausible_range:
+  temperature: [-40, 1200]
+  co: [0, 5000]
+  co2: [0, 50000]
+  o3: [0, 5000]
+  h2: [0, 40000]
+  smoke: [0, 100]
+  i: [0, 2000]
+  u: [0, 1000]
+  i_leak: [0, 5000]
+  v_air: [0, 30]
+
+
+
+
+
