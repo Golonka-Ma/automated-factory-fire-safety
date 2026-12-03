@@ -83,6 +83,7 @@ zone_indicators:
   smoke: { notice: 0.5, warning: 2.0 }
 calm: { ratio: 0.8, verdict_quiet_s: 30 }
 hysteresis_s: 30
+trace_period_s: 10
 sources: { arc_recent_s: 10 }               # "electrical" confirmation source window
 risk_score: { scale: 60, max_below_critical: 84, min_critical: 85 }
 fire_origin_confidence_sources: 3          # confidence = min(1, active sources / 3)
