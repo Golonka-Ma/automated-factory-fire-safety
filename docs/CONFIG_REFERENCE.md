@@ -132,7 +132,7 @@ raw_rate_hz: 2
 clock_period_s: 1
 heartbeat_period_s: 5
 plc_delay_s: 0.5
-noise_std: { temperature: 0.3, co: 0.3, co2: 5, o3: 2.0, h2: 0.3, smoke: 0.02, i: 0.2, u: 0.5, i_leak: 0.3, v_air: 0.05, direction: 2 }
+noise_std: { temperature: 0.3, co: 0.3, co2: 5, o3: 2.0, h2: 0.3, smoke: 0.02, i: 0.05, u: 0.5, i_leak: 0.3, v_air: 0.05, direction: 2 }
 sensor_offsets: { T1: 0.0, T2: -0.4, T3: 0.3 }
 link_default: { rssi_dbm: -60, packet_loss_pct: 0.5, battery_pct: 90 }
 workers: { evacuation_period_s: 5, evacuation_per_period: 2 }
