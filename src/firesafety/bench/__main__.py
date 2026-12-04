@@ -15,6 +15,7 @@ from firesafety.bench.expected import check, meta_path, passed, read_log
 from firesafety.bench.metrics import AGENT_TYPES
 from firesafety.bench.replay import agreement, run_replay, write_replay
 from firesafety.bench.runner import (
+    BrokerBusyError,
     RunResult,
     batch_runs,
     default_batch_name,
@@ -37,16 +38,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(format_result(result), flush=True)
 
     print(f"=== batch {batch}: {', '.join(scenarios)} seeds {args.seeds} ({args.engine}, speed {args.speed})")
-    results = run_batch(
-        scenarios,
-        parse_seeds(args.seeds),
-        args.engine,
-        args.speed,
-        args.agents != "none",
-        settings,
-        batch,
-        on_result=show,
-    )
+    try:
+        results = run_batch(
+            scenarios,
+            parse_seeds(args.seeds),
+            args.engine,
+            args.speed,
+            args.agents != "none",
+            settings,
+            batch,
+            on_result=show,
+        )
+    except BrokerBusyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     passed_count = sum(r.passed for r in results)
     print(f"=== {passed_count}/{len(results)} runs passed; report: {settings.results_dir / batch}")
     return 0 if passed_count == len(results) else 1

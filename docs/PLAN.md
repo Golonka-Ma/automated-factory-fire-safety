@@ -726,7 +726,7 @@ A run is defined by (scenario, seed, engine, model, `SIM_SPEED`). Number of runs
 python -m firesafety.bench run --scenarios S0,S1,S2,S2-veto,S3,S4 --seeds 1-10 --engine deterministic --speed 10
 ```
 
-For each run it creates a `run_id`, starts `recorder` and `runtime` (with `DECISION_ENGINE`) with `--run-id`, then `simulator` with `--autostart --wait-for recorder,runtime` as fresh subprocesses (the broker must already be running). The simulator starts the scenario once both components have reported `sim/ready` (§2.4). All three processes exit by themselves after the run; the runner then evaluates `runs/<run_id>.jsonl`. Fresh processes per run guarantee a clean state.
+For each run it creates a `run_id`, starts `recorder` and `runtime` (with `DECISION_ENGINE`) with `--run-id`, then `simulator` with `--autostart --wait-for recorder,runtime` as fresh subprocesses (the broker must already be running). No other simulator, runtime or recorder may be connected to the broker: before every run the runner listens 2 s (wall) for `sim/clock` and `sim/ready` and stops with an error if it receives any. A bench-mode runtime or recorder whose run does not start within 60 s (wall) exits by itself. The simulator starts the scenario once both components have reported `sim/ready` (§2.4). All three processes exit by themselves after the run; the runner then evaluates `runs/<run_id>.jsonl`. Fresh processes per run guarantee a clean state.
 
 Optional ablations for Stage 2 (one setting changed per batch): `llm.tools: false` (no tool loop), `guards.suppress_requires_confirmation: true` (hard "2 of N" guard), a different model.
 

@@ -1,6 +1,7 @@
 """Run lifecycle of services started next to the simulator (PLAN §2.4): readiness and self-exit."""
 
 import asyncio
+import logging
 
 from firesafety.common import topics
 from firesafety.common.clock import SimClock
@@ -9,13 +10,15 @@ from firesafety.common.envelope import make
 from firesafety.common.messages import SimReady
 from firesafety.common.mqtt import Bus
 
+log = logging.getLogger(__name__)
+
 
 class RunLifecycle:
     """Announces `sim/ready` and decides when a component may exit.
 
-
     * With `run_id` (bench mode): publishes `sim/ready` for that run every 1 s (wall) until the run is
-      running; `run_until_done()` returns `exit_delay_s` after `sim/clock` reports `finished` for it.
+      running; `run_until_done()` returns `exit_delay_s` after `sim/clock` reports `finished` for it, or
+      after `start_timeout_s` if the run never starts (e.g. the simulator of an interrupted bench run died).
     * Without `run_id` (service mode): publishes `sim/ready` with `run_id = ""` every 1 s while the clock is
       idle; `run_until_done()` never returns.
     """
@@ -27,12 +30,15 @@ class RunLifecycle:
         component: ReadyComponent,
         run_id: str | None,
         exit_delay_s: float = 5.0,
+        start_timeout_s: float = 60.0,
     ) -> None:
         self._bus = bus
         self._clock = clock
         self._component = component
         self._run_id = run_id
         self._exit_delay_s = exit_delay_s
+        self._start_timeout_s = start_timeout_s
+        self._started = False
 
     def _own_run_started(self) -> bool:
         if self._run_id is None or self._clock.run_id != self._run_id:
@@ -51,10 +57,17 @@ class RunLifecycle:
 
     async def run_until_done(self) -> None:
         loop = asyncio.get_running_loop()
+        waiting_since = loop.time()
         finished_at: float | None = None
         while True:
             if self._run_id is not None:
-                if not self._own_run_started():
+                if self._own_run_started():
+                    self._started = True
+                if not self._started:
+                    if loop.time() - waiting_since >= self._start_timeout_s:
+                        timeout = self._start_timeout_s
+                        log.warning("run %s did not start within %.0f s; exiting", self._run_id, timeout)
+                        return
                     await self.announce_ready()
                 elif self._clock.state == ClockState.FINISHED and finished_at is None:
                     finished_at = loop.time()

@@ -1,15 +1,19 @@
 """Running scenarios as fresh subprocesses (PLAN §9.1).
 
-For each (scenario, seed): create a run id, write `RUNS_DIR/<run_id>.meta.json`, start the recorder (and the
-runtime) with `--run-id`, then the simulator with `--autostart --wait-for ...`. All processes exit by
-themselves after the run; their output goes to `RUNS_DIR/<run_id>.<component>.log`. Then the run log is
-checked against the scenario's expected items.
+For each (scenario, seed): check that no other simulator, runtime or recorder is connected to the broker,
+create a run id, write `RUNS_DIR/<run_id>.meta.json`, start the recorder (and the runtime) with `--run-id`,
+then the simulator with `--autostart --wait-for ...`. All processes exit by themselves after the run; their
+output goes to `RUNS_DIR/<run_id>.<component>.log`. Then the run log is checked against the scenario's
+expected items.
+
+
 
 
 A batch (`run_batch`) appends the log path of every run to `RESULTS_DIR/<batch>/runs.txt` and then writes
 the report of all runs listed there, so several `bench run` calls (engines, models) can share one batch.
 """
 
+import asyncio
 import json
 import os
 import subprocess
@@ -23,13 +27,16 @@ from typing import IO
 from firesafety.bench.expected import ItemResult, check, meta_path, passed, read_log
 from firesafety.bench.metrics import load_run
 from firesafety.bench.report import write_report
-from firesafety.common import ids
+from firesafety.common import ids, topics
 from firesafety.common.config import Settings
 from firesafety.common.envelope import utc_now_iso
+from firesafety.common.mqtt import MqttBus, Payload, run_async
 from firesafety.sim.scenario import load_scenario_by_id
 
 HELPER_EXIT_TIMEOUT_S = 30.0
 SIM_EXTRA_TIMEOUT_S = 120.0
+# Idle simulators publish `sim/clock` and idle runtimes/recorders `sim/ready` every 1 s (wall).
+FOREIGN_CHECK_S = 2.0
 
 
 @dataclass
@@ -61,9 +68,42 @@ def parse_seeds(text: str) -> list[int]:
     return seeds
 
 
+class BrokerBusyError(RuntimeError):
+    """Another simulator, runtime or recorder is connected to the broker."""
+
+
+async def foreign_components(settings: Settings, wait_s: float) -> list[str]:
+    seen: set[str] = set()
+
+    async def remember(topic: str, payload: Payload) -> None:
+        seen.add(f"{payload.get('src', '?')} on {topic}")
+
+    async with MqttBus(settings.mqtt_host, settings.mqtt_port, "bench-check") as bus:
+        await bus.subscribe(topics.SIM_CLOCK, remember)
+        await bus.subscribe(topics.SIM_READY, remember)
+        await asyncio.sleep(wait_s)
+    return sorted(seen)
+
+
+def check_broker_free(settings: Settings, wait_s: float = FOREIGN_CHECK_S) -> None:
+    """Raise `BrokerBusyError` if a simulator, runtime or recorder is already publishing on the broker.
+
+    A foreign `sim/clock` (e.g. the simulator of `docker compose up`) makes the agents of the run rebuild on
+    every clock message, and a foreign runtime answers the run with a second set of agents.
+    """
+    found = run_async(foreign_components(settings, wait_s))
+    if found:
+        raise BrokerBusyError(
+            f"other components are connected to the broker ({', '.join(found)}). "
+            "Stop them before bench runs, e.g. `docker compose stop simulator runtime recorder`; "
+            "leftover `python -m firesafety...` processes of an interrupted run must be ended too."
+        )
+
+
 def run_one(
     scenario_id: str, seed: int, engine: str, speed: float, agents: bool, settings: Settings
 ) -> RunResult:
+    check_broker_free(settings)
     scenario = load_scenario_by_id(scenario_id, settings.scenarios_dir)
     run_id = ids.run_id(scenario_id, seed, engine)
     runs_dir = settings.runs_dir
@@ -98,34 +138,42 @@ def run_one(
         command = [sys.executable, "-m", module, *args]
         return subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT)
 
-    helpers = [spawn("recorder", "firesafety.recorder", "--run-id", run_id)]
-    wait_for = ["recorder"]
-    if agents:
-        helpers.append(spawn("runtime", "firesafety.runtime", "--run-id", run_id))
-        wait_for.append("runtime")
-    simulator = spawn(
-        "simulator",
-        "firesafety.sim",
-        "--scenario", scenario_id,
-        "--seed", str(seed),
-        "--speed", str(speed),
-        "--run-id", run_id,
-        "--autostart",
-        "--wait-for", ",".join(wait_for),
-    )  # fmt: skip
+    helpers: list[subprocess.Popen[bytes]] = []
+    simulator: subprocess.Popen[bytes] | None = None
     try:
-        sim_exit_code = simulator.wait(timeout=scenario.duration_s / speed + SIM_EXTRA_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        simulator.kill()
-        sim_exit_code = -1
-    for proc in helpers:
+        helpers.append(spawn("recorder", "firesafety.recorder", "--run-id", run_id))
+        wait_for = ["recorder"]
+        if agents:
+            helpers.append(spawn("runtime", "firesafety.runtime", "--run-id", run_id))
+            wait_for.append("runtime")
+        simulator = spawn(
+            "simulator",
+            "firesafety.sim",
+            "--scenario", scenario_id,
+            "--seed", str(seed),
+            "--speed", str(speed),
+            "--run-id", run_id,
+            "--autostart",
+            "--wait-for", ",".join(wait_for),
+        )  # fmt: skip
         try:
-            proc.wait(timeout=HELPER_EXIT_TIMEOUT_S)
+            sim_exit_code = simulator.wait(timeout=scenario.duration_s / speed + SIM_EXTRA_TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            proc.terminate()
-            proc.wait(timeout=10)
-    for out in outputs:
-        out.close()
+            simulator.kill()
+            sim_exit_code = -1
+        for proc in helpers:
+            try:
+                proc.wait(timeout=HELPER_EXIT_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait(timeout=10)
+    finally:
+        # Also on errors and Ctrl+C: a leftover runtime or recorder would disturb every later run.
+        for proc in [*helpers, *([simulator] if simulator is not None else [])]:
+            if proc.poll() is None:
+                proc.kill()
+        for out in outputs:
+            out.close()
     meta.update(sim_exit_code=sim_exit_code, finished=utc_now_iso())
     meta_path(log_path).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
