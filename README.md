@@ -127,5 +127,4 @@ uv run python -m firesafety.bench check runs/<run_id>.jsonl
 * **`uv` not found:** open a new terminal. In VS Code, a virtual environment activated automatically may hide the global `uv`; use a terminal where `uv --version` works.
 * **Docker cannot pull an image:** check the connection to Docker Hub with `docker pull eclipse-mosquitto:2`.
 * **The dashboard shows "disconnected":** the browser connects to `ws://<host>:9001`; the `mosquitto` service must be running and port 9001 reachable.
-* **Integration runs fail with strange timing:** check that no compose `simulator`, `runtime` or `recorder` is running at the same time (`docker compose ps`).
 * **`other components are connected to the broker`:** the bench refuses to run while another simulator, runtime or recorder is connected (it would disturb every run). Stop the compose services (`docker compose stop simulator runtime recorder`, check with `docker compose ps`) and end leftover `python -m firesafety...` processes of an interrupted run.
