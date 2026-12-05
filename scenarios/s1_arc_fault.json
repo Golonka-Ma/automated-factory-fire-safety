@@ -1,0 +1,40 @@
+{
+  "scenario_id": "S1",
+  "name": "Arc fault in control cabinet SZ-07",
+  "description": "O3, CO, temperature and leakage current rise in SZ-07; zone CO rises slightly; arc at 135 s. Suppression extinguishes. Handled locally.",
+  "duration_s": 360,
+  "initial": { "machines": { "B1.SZ-07": { "t_body": 38.0 } }, "zones": {}, "occupancy": { "B1": 3, "B2": 1 } },
+  "trajectories": [
+    { "target": "B1.SZ-07", "param": "o3",     "keyframes": [[0, 20], [60, 85], [90, 125], [135, 205], [240, 260]] },
+    { "target": "B1.SZ-07", "param": "co",     "keyframes": [[0, 3], [60, 8], [90, 15.5], [135, 38], [240, 50]] },
+    { "target": "B1.SZ-07", "param": "t_body", "keyframes": [[0, 38], [90, 48], [135, 61], [240, 75]] },
+    { "target": "B1.SZ-07", "param": "i_leak", "keyframes": [[0, 4], [110, 12], [135, 42], [240, 60]] },
+    { "target": "B1.zone",  "param": "co",     "keyframes": [[0, 1], [90, 4], [135, 8], [240, 12]] }
+  ],
+  "events": [ { "t": 135, "target": "B1.SZ-07", "set": { "arc": true } } ],
+  "faults": [],
+  "operator": [],
+  "effects": {
+    "B1.SZ-07": {
+      "on_derate":   [ { "param": "o3", "to": 160, "tau_s": 60 }, { "param": "co", "to": 20, "tau_s": 60 }, { "param": "t_body", "to": 52, "tau_s": 90 } ],
+      "on_isolate":  [ { "param": "t_body", "to": 40, "tau_s": 120 } ],
+      "on_suppress": [ { "param": "o3", "to": 25, "tau_s": 20 }, { "param": "co", "to": 4, "tau_s": 20 },
+                       { "param": "t_body", "to": 35, "tau_s": 60 }, { "target": "B1.zone", "param": "co", "to": 1, "tau_s": 40 } ]
+    }
+  },
+  "expected": {
+    "must": [
+      { "type": "zone_state", "block": "B1", "value": "PREVENTION", "within": [85, 100] },
+      { "type": "command", "action": "derate",   "target": "B1.SZ-07", "within": [85, 100] },
+      { "type": "command", "action": "isolate",  "target": "B1.SZ-07", "within": [134, 140] },
+      { "type": "command", "action": "suppress", "target": "B1.SZ-07", "within": [134, 145] },
+      { "type": "zone_state", "block": "B1", "value": "OBSERVATION", "within": [270, 310] }
+    ],
+    "must_not": [
+      { "type": "zone_state", "value": "ESCALATION" },
+      { "type": "command", "target": "B1.M1" },
+      { "type": "command", "target": "B1.M3" },
+      { "type": "evacuation_mode", "value": "partial" }
+    ]
+  }
+}

@@ -93,7 +93,7 @@ The agent hierarchy follows the project report. "Shared" agents are identical in
 | `DiagnosticAgent` | Horizontal | 1 | `health/+/heartbeat`, `health/+/link`, reader outputs, `operator/reset` | `health/<node>/verdict` | shared |
 | `MachineAgent` | Local | 1 per machine | readers of its machine, verdicts of its nodes, `ack/...` of its machine, `emergency/suppression` | `block/<b>/machine/<m>/status`, `trace/...` | **swappable** |
 | `ZoneAgent` | Local | 1 per block | machine statuses, zone gases, airflow, workers, zone verdicts, acks, `factory/emergency`, `operator/reset` | `block/<b>/status`, `cmd/block/<b>/...`, `trace/...` | **swappable** |
-| `FactoryAgent` | Global | 1 | `block/+/status`, `emergency/#`, `ack/#`, `operator/veto` | `factory/status`, `factory/emergency`, `factory/operator/request`, `cmd/...`, `trace/...` | **swappable** |
+| `FactoryAgent` | Global | 1 | `block/+/status`, `block/+/machine/+/status`, `emergency/#`, `ack/#`, `operator/veto` | `factory/status`, `factory/emergency`, `factory/operator/request`, `cmd/...`, `trace/...` | **swappable** |
 | `SuppressionAgent` | Crisis | 1 | `cmd/block/+/machine/+/suppress`, `factory/emergency`, `ack/act/#` | `act/...`, `ack/.../suppress`, `emergency/suppression` | shared |
 | `EvacuationAgent` | Crisis | 1 | `factory/emergency`, `block/+/workers`, `block/+/status` | `emergency/evacuation` | shared |
 | `FireSupportAgent` | Crisis | 1 | `factory/emergency`, `block/+/status`, `block/+/machine/+/status`, `emergency/#` | `factory/brief/<incident_id>`, `trace/...` | **swappable** (brief text only) |
@@ -131,7 +131,7 @@ MQTT in ─► Shell: validate ─► AgentMemory (ring buffers, 600 s sim)
 * Each decision trace records `sim_time_triggered`, `sim_time_applied` and `wall_ms`. The decision latency in simulation time is `sim_time_applied - sim_time_triggered`.
 
 **Run lifecycle.**
-* A run starts with `sim/control` `load` (+ `start`). `load` MAY carry a `run_id`; the bench always sends one (format of MQTT_CONTRACTS §1). Without it the simulator generates `<scenario>-<seed>-<yyyymmddThhmmss>`.
+* A run starts with `sim/control` `load` (+ `start`). `load` MAY carry a `load_run_id`; the bench always sends one (format of MQTT_CONTRACTS §1). Without it the simulator generates `<scenario>-<seed>-<yyyymmddThhmmss>`.
 * While no scenario is running, the simulator publishes `sim/clock` with `state = idle`, `run_id = ""` and `sim_time = 0` every 1 s (wall). Clients (dashboard) can always read the current clock.
 * Every Python service (runtime, recorder) MUST reset all run state when it sees a new `run_id` on `sim/clock`: the runtime rebuilds all agents from the topology (memory, timers, incidents, latches, verdicts), the recorder opens a new file.
 * **Readiness:** after subscribing, the runtime and the recorder publish `sim/ready` (`component`, `run_id`) and repeat it every 1 s (wall) until their run is running. The simulator started with `--autostart --wait-for recorder,runtime` starts the scenario only after it has received `sim/ready` from every listed component (timeout 30 s wall → exit with an error). Without `--autostart` the simulator starts on `sim/control start`.
@@ -232,7 +232,7 @@ Keeps one verdict per sensor node. Rules are evaluated every 1 s (sim). Priority
 | Verdict | Enter when | Leave when |
 |---|---|---|
 | `DEAD` | No heartbeat for `heartbeat_period_s × dead_after_missed` (15 s). | Heartbeats resume for 10 s → re-evaluate. |
-| `QUARANTINED` | Neighbor groups (≥ 3 members, ≥ 2 valid neighbors): \|x − median(valid neighbors)\| > `quarantine_deviation_sigma × sigma` (6 °C) for `quarantine_hold_s` (5 s). Any node: `out_of_range_30s` ≥ 3. | Only `operator/reset` with this node as target (models service or recalibration). |
+| `QUARANTINED` | Neighbor groups (≥ 3 valid members, the node included): \|x − median of the valid group values\| > `quarantine_deviation_sigma × sigma` (6 °C) for `quarantine_hold_s` (5 s). Any node: `out_of_range_30s` ≥ 3. | Only `operator/reset` with this node as target (models service or recalibration). |
 | `DEGRADED` | `rssi_dbm` < −85, or `packet_loss_pct` > 10, or `battery_pct` < 15, or (neighbor groups) deviation > `degraded_deviation_sigma × sigma` (2 °C) for `degraded_hold_s` (60 s). | All conditions clear for `recovery_hold_s` (60 s). |
 | `TRUSTED` | Default. | — |
 
@@ -386,7 +386,7 @@ The simulator reads this topic and moves workers out of the listed blocks (§6.6
 
 ### 5.8. FireSupportAgent
 * **Trigger:** `factory/emergency.psp_called` becomes true; then every 10 s if any fact changed.
-* **Shell** computes all `Brief` facts, which also form the `FireSupportContext`: `incident_id`, `sim_time`, `origin` (`block` = first escalated block, `machine` = its `fire_origin`, `fire_class` = that machine's `fire_class_hint`, `detected_at` = first time the zone reported `fire_detected`), `affected_blocks[]` (blocks with `zone_risk` ≥ `WARNING`), `missing_persons_count` = `persons_to_evacuate − persons_safe`, `man_down_ids[]`, `energized_circuits[]` (machines in affected blocks that are not `ISOLATED`, plus blocks without utility cutoff), `hazmat_inventory[]` (from topology), `suppression_summary[]` (per discharged machine: `machine`, `agent`, `discharges_used`, `discharges_left`). The template's `{t}` is `origin.detected_at`; `{summary}` lists `suppression_summary` as "R-12 WATER_MIST 2 used, 0 left".
+* **Shell** computes all `Brief` facts, which also form the `FireSupportContext`: `incident_id`, `sim_time`, `origin` (`block` = first escalated block, `machine` = its `fire_origin`, `fire_class` = that machine's `fire_class_hint`, `detected_at` = first time the zone reported `fire_detected`), `affected_blocks[]` (blocks with `zone_risk` ≥ `WARNING`), `missing_persons_count` = `persons_to_evacuate − persons_safe`, `man_down_ids[]`, `energized_circuits[]` (machines in affected blocks that are not `ISOLATED`, plus affected blocks without utility cutoff), `hazmat_inventory[]` (topology hazmat of the affected blocks as `<block>: <item>`), `suppression_summary[]` (per discharged machine: `machine` as `<block>.<machine>`, `agent`, `discharges_used`, `discharges_left`). The template's `{t}` is `origin.detected_at`; `{summary}` lists `suppression_summary` as "B2.R-12 WATER_MIST 2 used, 0 left".
 * **Decider** produces `origin_and_spread` (text). Deterministic decider = fixed template:
   `"Fire origin: {machine} in {block} ({fire_class}), detected at t={t}s. Affected blocks: {blocks}. Suppression: {summary}. Persons unaccounted: {n}. Energized: {circuits}. Hazmat: {hazmat}."`
 
@@ -514,14 +514,16 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 FINAL_INSTRUCTION = "Give your final decision now as JSON that matches the schema."
 
+
 class DecisionState(TypedDict):
-    context: dict                                         # serialized XContext
+    context: dict  # serialized XContext
     messages: Annotated[list[AnyMessage], add_messages]
     tool_rounds: int
     attempts: int
     proposal: dict | None
     error: str | None
-    usage: Annotated[list[dict], operator.add]            # token usage of every LLM call
+    usage: Annotated[list[dict], operator.add]  # token usage of every LLM call
+
 
 # Read-only tools. The agent's MemoryView is passed per invocation in config["configurable"]["memory"].
 # LangChain injects the `config` argument and hides it from the model.
@@ -530,27 +532,45 @@ async def get_history(metric: str, window_s: float, config: RunnableConfig) -> d
     """Summary of a metric from your memory over the last window_s seconds: first, last, min, max, slope_per_min, n."""
     return config["configurable"]["memory"].summary(metric, window_s)
 
+
 @tool
 async def get_events(window_s: float, config: RunnableConfig) -> list[dict]:
     """Verdict changes, command acknowledgements and your own level/state changes in the last window_s seconds."""
     return config["configurable"]["memory"].events(window_s)
 
+
 TOOLS = [get_history, get_events]
 
-def build_decision_graph(llm, proposal_model, system_prompt: str, render_context, tools=TOOLS,
-                         max_tool_rounds: int = 3, max_attempts: int = 2):
+
+def build_decision_graph(
+    llm,
+    proposal_model,
+    system_prompt: str,
+    render_context,
+    tools=TOOLS,
+    max_tool_rounds: int = 3,
+    max_attempts: int = 2,
+):
     structured = llm.with_structured_output(proposal_model, method="json_schema", include_raw=True)
 
     def prepare(state: DecisionState) -> dict:
-        return {"messages": [SystemMessage(system_prompt), HumanMessage(render_context(state["context"]))],
-                "tool_rounds": 0, "attempts": 0, "proposal": None, "error": None}
+        return {
+            "messages": [SystemMessage(system_prompt), HumanMessage(render_context(state["context"]))],
+            "tool_rounds": 0,
+            "attempts": 0,
+            "proposal": None,
+            "error": None,
+        }
 
     async def decide(state: DecisionState) -> dict:
         out = await structured.ainvoke(state["messages"] + [HumanMessage(FINAL_INSTRUCTION)])
         update = {"attempts": state["attempts"] + 1, "usage": [out["raw"].usage_metadata or {}]}
         if out["parsing_error"] is None:
             return update | {"proposal": out["parsed"].model_dump(mode="json"), "error": None}
-        return update | {"error": str(out["parsing_error"]), "messages": [out["raw"]]}   # the model sees its bad answer
+        return update | {
+            "error": str(out["parsing_error"]),
+            "messages": [out["raw"]],
+        }  # the model sees its bad answer
 
     def after_decide(state: DecisionState) -> str:
         return "end" if state["proposal"] is not None or state["attempts"] >= max_attempts else "repair"
@@ -571,8 +591,11 @@ def build_decision_graph(llm, proposal_model, system_prompt: str, render_context
 
         async def investigate(state: DecisionState) -> dict:
             msg = await investigator.ainvoke(state["messages"])
-            return {"messages": [msg], "usage": [msg.usage_metadata or {}],
-                    "tool_rounds": state["tool_rounds"] + (1 if msg.tool_calls else 0)}
+            return {
+                "messages": [msg],
+                "usage": [msg.usage_metadata or {}],
+                "tool_rounds": state["tool_rounds"] + (1 if msg.tool_calls else 0),
+            }
 
         def after_tools(state: DecisionState) -> str:
             return "decide" if state["tool_rounds"] >= max_tool_rounds else "investigate"
@@ -590,21 +613,31 @@ def build_decision_graph(llm, proposal_model, system_prompt: str, render_context
 class LangGraphZoneDecider(ZoneDecider):
     def __init__(self, llm, cfg):
         self.cfg = cfg
-        self.graph = build_decision_graph(llm, ZoneProposal, load_prompt("zone", cfg), render_zone_context,
-                                          tools=TOOLS if cfg.llm.tools else [],
-                                          max_tool_rounds=cfg.llm.max_tool_rounds, max_attempts=cfg.llm.max_attempts)
+        self.graph = build_decision_graph(
+            llm,
+            ZoneProposal,
+            load_prompt("zone", cfg),
+            render_zone_context,
+            tools=TOOLS if cfg.llm.tools else [],
+            max_tool_rounds=cfg.llm.max_tool_rounds,
+            max_attempts=cfg.llm.max_attempts,
+        )
 
     async def decide(self, ctx: ZoneContext, mem: MemoryView) -> DecisionResult[ZoneProposal]:
-        async with LLM_SEMAPHORE:                                  # §7.6
+        async with LLM_SEMAPHORE:  # §7.6
             out = await asyncio.wait_for(
-                self.graph.ainvoke({"context": ctx.model_dump(mode="json")},
-                                   config={"recursion_limit": self.cfg.llm.recursion_limit, "configurable": {"memory": mem}}),
-                timeout=self.cfg.llm.timeout_s)
+                self.graph.ainvoke(
+                    {"context": ctx.model_dump(mode="json")},
+                    config={"recursion_limit": self.cfg.llm.recursion_limit, "configurable": {"memory": mem}},
+                ),
+                timeout=self.cfg.llm.timeout_s,
+            )
         if out["proposal"] is None:
             raise DecisionError(out["error"])
-        return DecisionResult(proposal=ZoneProposal.model_validate(out["proposal"]),
-                              meta={"usage": out["usage"], "tool_rounds": out["tool_rounds"],
-                                    "retries": out["attempts"] - 1})
+        return DecisionResult(
+            proposal=ZoneProposal.model_validate(out["proposal"]),
+            meta={"usage": out["usage"], "tool_rounds": out["tool_rounds"], "retries": out["attempts"] - 1},
+        )
 ```
 
 The same `build_decision_graph` serves all four LLM deciders. They differ only in the proposal model, the prompt and the context renderer. One graph is compiled per decider type; the memory of the concrete agent instance is passed in `config` on every call.
@@ -666,8 +699,8 @@ Client settings are in `config/llm.yaml` (format and defaults: [CONFIG_REFERENCE
 
 Node-RED has no decision logic, no thresholds and no metric computation (§2.1). It has two jobs:
 
-1. **Tab "MQTT Flow"** — shows how messages move between agents. One `mqtt in` node per layer, arranged left to right: `raw/#`, perception (`block/+/machine/+/+`, `block/+/zone/gases`, `block/+/airflow`, `block/+/workers`), `health/#`, decisions (`block/+/machine/+/status`, `block/+/status`, `factory/#`), `cmd/#` + `ack/#` + `act/#`, `emergency/#`, `trace/#`. Each shows its last message in `node.status` and has a toggleable `debug` node. `function` nodes MAY only format text for display.
-2. **Hosting the dashboard** — Node-RED's built-in HTTP server serves static files from `infra/nodered/ui/` (`settings.js`: `httpStatic: '/data/ui'`, `httpStaticRoot: '/ui/'`; the directory is mounted at `/data/ui`). The dashboard is at `http://localhost:1880/ui/`.
+1. **Tab "MQTT Flow"** — shows how messages move between agents. One column per layer, arranged left to right: `raw/#`, perception (`block/+/machine/+/temperature`, `.../energy`, `.../gases`, `block/+/zone/gases`, `block/+/airflow`, `block/+/workers`), `health/#`, decisions (`block/+/machine/+/status`, `block/+/status`, `factory/#`), `cmd/#` + `ack/#` + `act/#`, `emergency/#`, `trace/#`. Every topic pattern has its own `mqtt in` node; the nodes of a layer feed one layer node (a `function` node that only formats text) which shows the last topic in `node.status` and is followed by a toggleable `debug` node.
+2. **Hosting the dashboard** — Node-RED's built-in HTTP server serves static files from `infra/nodered/ui/` (`settings.js`: `httpStatic: '/data/ui'`, `httpStaticRoot: '/ui/'`). Node-RED is the optional compose service `node-red` (profile `ui`: `docker compose --profile ui up -d`); the whole directory `infra/nodered` is mounted as `/data`. The editor is at `http://localhost:1880/`, the dashboard at `http://localhost:1880/ui/`.
 
 **Dashboard** — the simplest possible static page, no framework, no build step:
 * Files: `index.html`, `app.js`, `style.css` and a vendored copy of `mqtt.min.js` (MQTT.js), so it works offline.
@@ -693,7 +726,7 @@ A run is defined by (scenario, seed, engine, model, `SIM_SPEED`). Number of runs
 python -m firesafety.bench run --scenarios S0,S1,S2,S2-veto,S3,S4 --seeds 1-10 --engine deterministic --speed 10
 ```
 
-For each run it creates a `run_id`, starts `recorder` and `runtime` (with `DECISION_ENGINE`) with `--run-id`, then `simulator` with `--autostart --wait-for recorder,runtime` as fresh subprocesses (the broker must already be running). The simulator starts the scenario once both components have reported `sim/ready` (§2.4). All three processes exit by themselves after the run; the runner then evaluates `runs/<run_id>.jsonl`. Fresh processes per run guarantee a clean state.
+For each run it creates a `run_id`, starts `recorder` and `runtime` (with `DECISION_ENGINE`) with `--run-id`, then `simulator` with `--autostart --wait-for recorder,runtime` as fresh subprocesses (the broker must already be running). No other simulator, runtime or recorder may be connected to the broker: before every run the runner listens 2 s (wall) for `sim/clock` and `sim/ready` and stops with an error if it receives any. A bench-mode runtime or recorder whose run does not start within 60 s (wall) exits by itself. The simulator starts the scenario once both components have reported `sim/ready` (§2.4). All three processes exit by themselves after the run; the runner then evaluates `runs/<run_id>.jsonl`. Fresh processes per run guarantee a clean state.
 
 Optional ablations for Stage 2 (one setting changed per batch): `llm.tools: false` (no tool loop), `guards.suppress_requires_confirmation: true` (hard "2 of N" guard), a different model.
 
@@ -717,7 +750,7 @@ python -m firesafety.bench replay --runs results/<batch> --agent zone --engine l
 Takes the contexts recorded in the traces of reference runs (usually deterministic) and feeds them to another decider without the simulator. Metrics: agreement with the reference proposal (`risk_level`, `next_state`, commands), confusion matrix, list of disagreements for manual review. This isolates decision quality from closed-loop effects: once two engines act differently in a closed loop, their inputs diverge. The agent memory is not recorded, so replayed LLM deciders run with `tools: false`; replay therefore evaluates the decision on the context alone.
 
 ### 9.4. Outputs
-`runs/<run_id>.jsonl` (raw log), `results/<batch>/runs.csv` (one row per run), `results/<batch>/summary.md` (tables for the report). `runs/` and `results/` are not versioned.
+`runs/<run_id>.jsonl` (raw log) with `runs/<run_id>.meta.json` (run parameters, simulator exit code); in `results/<batch>/`: `runs.txt` (log paths of the batch; `bench run --batch NAME` appends to it, so several engines or models can share one batch), `runs.csv` (one row per run), `summary.md` (tables for the report), `replay_<agent>_<engine>.csv` and `.md` (§9.3). `runs/` and `results/` are not versioned.
 
 ## 10. Repository Layout
 
@@ -828,6 +861,15 @@ Takes the contexts recorded in the traces of reference runs (usually determinist
 | D22 | 2026-12-03 | 10 seeds per scenario for the deterministic engine, 5 seeds per model for the LangGraph engine (resolves OPEN-4). | Enough variation for pass rates and timing spread; keeps LLM run time feasible. |
 | D23 | 2026-12-03 | No qualitative comparison of design methods (effort log, code size, adaptability). The comparison covers runtime results only (§9). | Scope. |
 | D24 | 2026-12-03 | Fixes after an independent review: run lifecycle with `sim/ready` handshake and reset on a new `run_id`; S2 "ineffective suppression" measured from the factory suppress ack; idempotent zone and factory rules (`issued(...)`); no escalation in the zone entry step; calm shortcut requires `arc_flag = false`; mandatory bounds restricted to the states where the FSM acts; S3 spike probability 0.9; wider S3 and S4 windows; latency probe moved to P9; uniform ack topics (`ack/<original topic>`); every former hardcoded number has a config key. | The review traced the scenarios through the rules and found windows that could not be met and rules that would trip the guards. |
+| D25 | 2026-12-03 | P2 simulator choices: `drift`, `spikes` and `stuck` faults only on temperature nodes; a machine reset reverts to the scripted electrical state; S2-veto expects the A4 request within [255, 284] so that the scripted veto at 285 s always follows it; scenario events and actuator effects are overrides where the latest applied wins. | Simplest model that covers the scenarios. |
+| D26 | 2026-12-03 | Diagnostic deviation is measured against the median of all valid group members (the node itself included), and only when at least 3 members are valid. | With the median of two neighbors (= their mean) a drifting T1 would also push T2 and T3 above the DEGRADED limit; the median of three ignores the single outlier. |
+| D27 | 2026-12-03 | P4 shell choices: the Machine Agent evaluates on every reading arrival and on verdict changes, and publishes its status on change or at 1 Hz; decision traces are published when the decision changes, on guard rejections, decider errors and LLM calls, otherwise every `trace_period_s` (10 s); topic helpers `machine_commands` and `block_machine_statuses` added to `topics`. | A trace per reading would make the run logs huge; every decision that matters for replay, guard and latency metrics is still traced. |
+| D28 | 2026-12-03 | P5 shell choices: the factory keeps the last reported fire origin of a block until the zone returns to `OBSERVATION`; a block reset by the operator gets its utilities `ACTIVE` and the suppression authority `zone` back; one factory suppression per block and incident; at A4 execution only blocks not yet cut off (or pending) get a cutoff; A4 request id `A4-<incident_id>`; factory guards: G1 (known blocks and machines), G2 (no repeated cutoff, factory suppression or A4 request), G7 (evacuation and cutoff only for blocks in `ESCALATION`); `factory/emergency` is republished every `factory.emergency_period_s` (5 s, new key); emergency reports trigger the factory only when they change; brief hazmat and energized circuits cover the affected blocks. | Simplest rules that keep S0, S1–S4 and S2-veto passing and the deterministic deciders free of guard rejections. |
+| D29 | 2026-12-03 | P6 bench choices: a batch is the append-only list `results/<batch>/runs.txt`, and the report covers every run listed there (engines and models of one comparison share a batch); `must` delays are measured for every first occurrence, also outside the window (hit/miss is reported separately); unexpected commands are commands matching no `must` command item (time window ignored); false actions per hour are computed for scenarios without `must` items (S0); latency statistics use the traced decisions only; new environment variable `RESULTS_DIR`. | Simplest definitions that give the tables of §9.2 from the existing logs without extra recording. |
+| D30 | 2026-12-03 | S2 and S2-veto: the `B2.R-12` temperature stays at 25 °C until 200 s (keyframe `[200, 25]` instead of `[200, 30]`), as in the scenario story. | The old rise of 1.5 °C/min was close to the `dT_dt` NOTICE threshold (2.0 °C/min); the first gradient (20 s span, t ≈ 21 s) has a noise of about 0.5 °C/min, so seed 2 reported NOTICE at 21 s and missed the `machine_level` window [128, 138]. |
+| D31 | 2026-12-03 | P7 Node-RED choices: optional service `node-red` (image `nodered/node-red:latest`, profile `ui`) with `infra/nodered` mounted as `/data`; one `mqtt in` node per topic pattern, the nodes of a layer feed one formatting-only layer node; perception uses the reader topics per domain instead of `block/+/machine/+/+`, which would also match machine statuses; `credentialSecret: false` (the flows hold no credentials); the dashboard vendors MQTT.js 5.x as `mqtt.min.js`. | `node.status` can only be set from a `function` node, and layers with several patterns need several subscriptions; keeps the layers disjoint. |
+| D32 | 2026-12-04 | Bench pre-flight check: `run_one` refuses to start while another simulator, runtime or recorder publishes `sim/clock` or `sim/ready`; spawned processes are killed when a run is interrupted; bench-mode runtime and recorder exit when their run does not start within 60 s. | A full batch failed because the `docker compose` services were still running: the idle clock of their simulator made the bench runtime rebuild all agents on every clock message, and their runtime answered with a second set of agents. |
+| D33 | 2026-12-04 | Current noise `noise_std.i` lowered from 0.2 A to 0.05 A (`config/simulator.yaml`). | On the 10 A battery racks, 0.2 A is 2 % per phase; the phase asymmetry ((max − min) / mean, from 3 s medians, a single sample at the start of a run) reached the 5 % NOTICE threshold from noise alone in about 25 % of the runs, so S2 and S2-veto seeds 6, 8 and 10 reported `B2.R-12` NOTICE before the hydrogen rise (t = 1, 44, 65 s). With 0.05 A no false NOTICE occurred in 20 000 simulated runs; the random sequence is unchanged, only the current noise is scaled. |
 
 ### 13.2. Open Questions
 * **[OPEN-6]** Target hardware and OS for benchmark runs; where Ollama runs. Must be resolved before P8.

@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Local configuration
+.env
+
+# Run logs and benchmark results
+runs/
+results/
+
+# Node-RED runtime files (infra/nodered is mounted as /data)
+infra/nodered/.config.*
+infra/nodered/.flows.json.backup
+infra/nodered/flows_cred.json
+infra/nodered/package.json
+infra/nodered/package-lock.json
+infra/nodered/node_modules/
+infra/nodered/lib/
+infra/nodered/context/

@@ -1,0 +1,29 @@
+blocks:
+  B1:
+    name: Production hall
+    occupancy: 3
+    hazmat: []
+    neighbors: [B2]
+    zone_sensors: { zone_gas: [ZG1, ZG2], airflow: [AF1, AF2] }
+    machines:
+      SZ-07: { class: cabinet, suppression: N2 }
+      M1:    { class: motor, suppression: N2 }
+      M3:    { class: motor, suppression: WATER_MIST }
+  B2:
+    name: Li-ion storage
+    occupancy: 1
+    hazmat: ["Li-ion cells", "N2 cylinders"]
+    neighbors: [B1]
+    zone_sensors: { zone_gas: [ZG1, ZG2], airflow: [AF1, AF2] }
+    machines:
+      R-12: { class: battery_rack, suppression: WATER_MIST }
+      R-13: { class: battery_rack, suppression: WATER_MIST }
+
+machine_sensors:          # applied to every machine
+  temperature: [T1, T2, T3]
+  gas: [G1]
+  energy: [E1]
+
+suppression_units:        # per machine
+  N2:         { discharges: 2 }
+  WATER_MIST: { discharges: 2 }

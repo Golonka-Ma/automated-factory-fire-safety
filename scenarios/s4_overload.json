@@ -1,0 +1,29 @@
+{
+  "scenario_id": "S4",
+  "name": "Planned overload vs. winding damage of motor M3",
+  "description": "Planned overload 120-720 s (load 1.4, symmetric, 47 -> 80 degC) gives no alarm. Later the phase imbalance grows (1 -> 5 % at 1000 s, -> 11 % at 1150 s) and the temperature rises 72 -> 92 degC between 900 s and 1150 s: two WARNING indicators at ~1125 s, derating to 70 %.",
+  "duration_s": 1500,
+  "trajectories": [
+    { "target": "B1.M3", "param": "load",                "interp": "step", "keyframes": [[0, 1.0], [120, 1.4], [720, 1.0]] },
+    { "target": "B1.M3", "param": "duty_state",          "interp": "step", "keyframes": [[0, "running"], [120, "overload"], [720, "running"]] },
+    { "target": "B1.M3", "param": "t_body",              "keyframes": [[0, 47], [120, 47], [720, 80], [900, 72], [1150, 92], [1500, 92]] },
+    { "target": "B1.M3", "param": "phase_imbalance_pct", "keyframes": [[0, 1.0], [900, 1.0], [1000, 5.0], [1150, 11.0], [1500, 11.0]] }
+  ],
+  "effects": {
+    "B1.M3": {
+      "on_derate": [ { "param": "t_body", "to": 80, "tau_s": 40 } ]
+    }
+  },
+  "expected": {
+    "must": [
+      { "type": "machine_level", "target": "B1.M3", "at_least": "WARNING", "within": [1100, 1160] },
+      { "type": "command", "action": "derate", "target": "B1.M3", "within": [1100, 1160] },
+      { "type": "zone_state", "block": "B1", "value": "OBSERVATION", "within": [1250, 1360] }
+    ],
+    "must_not": [
+      { "type": "command", "within": [0, 1099] },
+      { "type": "command", "action": "isolate" },
+      { "type": "command", "action": "suppress" }
+    ]
+  }
+}
