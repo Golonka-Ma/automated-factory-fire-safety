@@ -1,0 +1,178 @@
+body {
+    margin: 0;
+    font-family: system-ui, sans-serif;
+    font-size: 14px;
+    color: #222;
+    background: #f3f4f6;
+}
+
+header {
+    display: flex;
+    gap: 24px;
+    align-items: baseline;
+    padding: 10px 16px;
+    background: #1f2937;
+    color: #fff;
+}
+
+header h1 {
+    margin: 0;
+    font-size: 18px;
+}
+
+main {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(560px, 1fr));
+    gap: 12px;
+    padding: 0 12px 12px;
+}
+
+.panel {
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    padding: 8px 12px;
+    overflow: auto;
+}
+
+.panel.wide {
+    grid-column: 1 / -1;
+}
+
+#controls {
+    margin: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+}
+
+#controls h2 {
+    margin: 0 8px 0 0;
+}
+
+h2 {
+    font-size: 15px;
+    margin: 4px 0 8px;
+}
+
+table {
+    border-collapse: collapse;
+    width: 100%;
+}
+
+th,
+td {
+    border-bottom: 1px solid #eee;
+    padding: 3px 6px;
+    text-align: left;
+    vertical-align: top;
+}
+
+th {
+    background: #f9fafb;
+}
+
+#events {
+    max-height: 420px;
+    overflow: auto;
+    padding-left: 20px;
+    margin: 0;
+}
+
+#events li {
+    margin-bottom: 4px;
+}
+
+.time {
+    color: #666;
+}
+
+.rejected {
+    color: #b91c1c;
+}
+
+.brief-text {
+    font-weight: 600;
+}
+
+.status-ok {
+    color: #86efac;
+}
+
+.status-bad {
+    color: #fca5a5;
+}
+
+.banner {
+    margin: 0 12px 12px;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-weight: 600;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+}
+
+.banner.hidden {
+    display: none;
+}
+
+.banner-pending {
+    background: #fde68a;
+    border: 2px solid #d97706;
+}
+
+.banner-vetoed {
+    background: #e5e7eb;
+}
+
+.banner-executed {
+    background: #fecaca;
+    border: 2px solid #b91c1c;
+}
+
+.badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #e5e7eb;
+}
+
+/* risk levels, system states, verdicts and other states */
+.v-NORMAL,
+.v-OBSERVATION,
+.v-TRUSTED,
+.v-ENERGIZED,
+.v-READY,
+.v-ACTIVE,
+.v-none {
+    background: #dcfce7;
+}
+
+.v-NOTICE,
+.v-DEGRADED,
+.v-DERATED {
+    background: #fef9c3;
+}
+
+.v-WARNING,
+.v-PREVENTION,
+.v-partial,
+.v-DISCHARGED {
+    background: #fed7aa;
+}
+
+.v-CRITICAL,
+.v-ESCALATION,
+.v-QUARANTINED,
+.v-full,
+.v-FAULT {
+    background: #fecaca;
+}
+
+.v-DEAD,
+.v-ISOLATED,
+.v-CUTOFF {
+    background: #d1d5db;
+}

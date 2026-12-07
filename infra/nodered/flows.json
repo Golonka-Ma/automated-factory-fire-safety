@@ -1,0 +1,646 @@
+[
+    {
+        "id": "tab_mqtt_flow",
+        "type": "tab",
+        "label": "MQTT Flow",
+        "disabled": false,
+        "info": "Message flow between the layers of the system, left to right. Display only: no decision logic, thresholds or metrics (PLAN §8). Each layer node shows its last topic; enable a debug node to see payloads.",
+        "env": []
+    },
+    {
+        "id": "note_layers",
+        "type": "comment",
+        "z": "tab_mqtt_flow",
+        "name": "Layers left to right: raw -> perception -> health -> decisions -> commands -> crisis -> traces",
+        "info": "Layers with several topic patterns have one `mqtt in` node per pattern, wired into one layer node.",
+        "x": 1010,
+        "y": 50,
+        "wires": []
+    },
+    {
+        "id": "in_raw_1",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "raw/#",
+        "topic": "raw/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 170,
+        "y": 120,
+        "wires": [
+            [
+                "layer_raw"
+            ]
+        ]
+    },
+    {
+        "id": "layer_raw",
+        "type": "function",
+        "z": "tab_mqtt_flow",
+        "name": "1 Raw sensors",
+        "func": "// Display only: the last topic of this layer and one short value, at most twice per second.\nconst now = Date.now();\nif (now - (context.get(\"shownAt\") || 0) >= 500) {\n    const p = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\n    const value = p.risk_level || p.system_state || p.verdict || p.result || p.state\n        || p.evacuation_mode || p.kind || p.trigger || \"\";\n    node.status({ fill: \"green\", shape: \"dot\", text: `${msg.topic} ${value}`.slice(0, 64) });\n    context.set(\"shownAt\", now);\n}\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 170,
+        "y": 480,
+        "wires": [
+            [
+                "debug_raw"
+            ]
+        ]
+    },
+    {
+        "id": "debug_raw",
+        "type": "debug",
+        "z": "tab_mqtt_flow",
+        "name": "1 Raw sensors (debug)",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 170,
+        "y": 540,
+        "wires": []
+    },
+    {
+        "id": "in_perception_1",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "block/+/machine/+/temperature",
+        "topic": "block/+/machine/+/temperature",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 450,
+        "y": 120,
+        "wires": [
+            [
+                "layer_perception"
+            ]
+        ]
+    },
+    {
+        "id": "in_perception_2",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "block/+/machine/+/energy",
+        "topic": "block/+/machine/+/energy",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 450,
+        "y": 170,
+        "wires": [
+            [
+                "layer_perception"
+            ]
+        ]
+    },
+    {
+        "id": "in_perception_3",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "block/+/machine/+/gases",
+        "topic": "block/+/machine/+/gases",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 450,
+        "y": 220,
+        "wires": [
+            [
+                "layer_perception"
+            ]
+        ]
+    },
+    {
+        "id": "in_perception_4",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "block/+/zone/gases",
+        "topic": "block/+/zone/gases",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 450,
+        "y": 270,
+        "wires": [
+            [
+                "layer_perception"
+            ]
+        ]
+    },
+    {
+        "id": "in_perception_5",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "block/+/airflow",
+        "topic": "block/+/airflow",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 450,
+        "y": 320,
+        "wires": [
+            [
+                "layer_perception"
+            ]
+        ]
+    },
+    {
+        "id": "in_perception_6",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "block/+/workers",
+        "topic": "block/+/workers",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 450,
+        "y": 370,
+        "wires": [
+            [
+                "layer_perception"
+            ]
+        ]
+    },
+    {
+        "id": "layer_perception",
+        "type": "function",
+        "z": "tab_mqtt_flow",
+        "name": "2 Perception (readers)",
+        "func": "// Display only: the last topic of this layer and one short value, at most twice per second.\nconst now = Date.now();\nif (now - (context.get(\"shownAt\") || 0) >= 500) {\n    const p = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\n    const value = p.risk_level || p.system_state || p.verdict || p.result || p.state\n        || p.evacuation_mode || p.kind || p.trigger || \"\";\n    node.status({ fill: \"green\", shape: \"dot\", text: `${msg.topic} ${value}`.slice(0, 64) });\n    context.set(\"shownAt\", now);\n}\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 450,
+        "y": 480,
+        "wires": [
+            [
+                "debug_perception"
+            ]
+        ]
+    },
+    {
+        "id": "debug_perception",
+        "type": "debug",
+        "z": "tab_mqtt_flow",
+        "name": "2 Perception (readers) (debug)",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 450,
+        "y": 540,
+        "wires": []
+    },
+    {
+        "id": "in_health_1",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "health/#",
+        "topic": "health/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 730,
+        "y": 120,
+        "wires": [
+            [
+                "layer_health"
+            ]
+        ]
+    },
+    {
+        "id": "layer_health",
+        "type": "function",
+        "z": "tab_mqtt_flow",
+        "name": "3 Diagnostics (health)",
+        "func": "// Display only: the last topic of this layer and one short value, at most twice per second.\nconst now = Date.now();\nif (now - (context.get(\"shownAt\") || 0) >= 500) {\n    const p = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\n    const value = p.risk_level || p.system_state || p.verdict || p.result || p.state\n        || p.evacuation_mode || p.kind || p.trigger || \"\";\n    node.status({ fill: \"green\", shape: \"dot\", text: `${msg.topic} ${value}`.slice(0, 64) });\n    context.set(\"shownAt\", now);\n}\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 730,
+        "y": 480,
+        "wires": [
+            [
+                "debug_health"
+            ]
+        ]
+    },
+    {
+        "id": "debug_health",
+        "type": "debug",
+        "z": "tab_mqtt_flow",
+        "name": "3 Diagnostics (health) (debug)",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 730,
+        "y": 540,
+        "wires": []
+    },
+    {
+        "id": "in_decisions_1",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "block/+/machine/+/status",
+        "topic": "block/+/machine/+/status",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 1010,
+        "y": 120,
+        "wires": [
+            [
+                "layer_decisions"
+            ]
+        ]
+    },
+    {
+        "id": "in_decisions_2",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "block/+/status",
+        "topic": "block/+/status",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 1010,
+        "y": 170,
+        "wires": [
+            [
+                "layer_decisions"
+            ]
+        ]
+    },
+    {
+        "id": "in_decisions_3",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "factory/#",
+        "topic": "factory/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 1010,
+        "y": 220,
+        "wires": [
+            [
+                "layer_decisions"
+            ]
+        ]
+    },
+    {
+        "id": "layer_decisions",
+        "type": "function",
+        "z": "tab_mqtt_flow",
+        "name": "4 Decisions (machine, zone, factory)",
+        "func": "// Display only: the last topic of this layer and one short value, at most twice per second.\nconst now = Date.now();\nif (now - (context.get(\"shownAt\") || 0) >= 500) {\n    const p = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\n    const value = p.risk_level || p.system_state || p.verdict || p.result || p.state\n        || p.evacuation_mode || p.kind || p.trigger || \"\";\n    node.status({ fill: \"green\", shape: \"dot\", text: `${msg.topic} ${value}`.slice(0, 64) });\n    context.set(\"shownAt\", now);\n}\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1010,
+        "y": 480,
+        "wires": [
+            [
+                "debug_decisions"
+            ]
+        ]
+    },
+    {
+        "id": "debug_decisions",
+        "type": "debug",
+        "z": "tab_mqtt_flow",
+        "name": "4 Decisions (machine, zone, factory) (debug)",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1010,
+        "y": 540,
+        "wires": []
+    },
+    {
+        "id": "in_commands_1",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "cmd/#",
+        "topic": "cmd/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 1290,
+        "y": 120,
+        "wires": [
+            [
+                "layer_commands"
+            ]
+        ]
+    },
+    {
+        "id": "in_commands_2",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "ack/#",
+        "topic": "ack/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 1290,
+        "y": 170,
+        "wires": [
+            [
+                "layer_commands"
+            ]
+        ]
+    },
+    {
+        "id": "in_commands_3",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "act/#",
+        "topic": "act/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 1290,
+        "y": 220,
+        "wires": [
+            [
+                "layer_commands"
+            ]
+        ]
+    },
+    {
+        "id": "layer_commands",
+        "type": "function",
+        "z": "tab_mqtt_flow",
+        "name": "5 Commands, acks, actuation",
+        "func": "// Display only: the last topic of this layer and one short value, at most twice per second.\nconst now = Date.now();\nif (now - (context.get(\"shownAt\") || 0) >= 500) {\n    const p = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\n    const value = p.risk_level || p.system_state || p.verdict || p.result || p.state\n        || p.evacuation_mode || p.kind || p.trigger || \"\";\n    node.status({ fill: \"green\", shape: \"dot\", text: `${msg.topic} ${value}`.slice(0, 64) });\n    context.set(\"shownAt\", now);\n}\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1290,
+        "y": 480,
+        "wires": [
+            [
+                "debug_commands"
+            ]
+        ]
+    },
+    {
+        "id": "debug_commands",
+        "type": "debug",
+        "z": "tab_mqtt_flow",
+        "name": "5 Commands, acks, actuation (debug)",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1290,
+        "y": 540,
+        "wires": []
+    },
+    {
+        "id": "in_emergency_1",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "emergency/#",
+        "topic": "emergency/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 1570,
+        "y": 120,
+        "wires": [
+            [
+                "layer_emergency"
+            ]
+        ]
+    },
+    {
+        "id": "layer_emergency",
+        "type": "function",
+        "z": "tab_mqtt_flow",
+        "name": "6 Crisis reports",
+        "func": "// Display only: the last topic of this layer and one short value, at most twice per second.\nconst now = Date.now();\nif (now - (context.get(\"shownAt\") || 0) >= 500) {\n    const p = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\n    const value = p.risk_level || p.system_state || p.verdict || p.result || p.state\n        || p.evacuation_mode || p.kind || p.trigger || \"\";\n    node.status({ fill: \"green\", shape: \"dot\", text: `${msg.topic} ${value}`.slice(0, 64) });\n    context.set(\"shownAt\", now);\n}\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1570,
+        "y": 480,
+        "wires": [
+            [
+                "debug_emergency"
+            ]
+        ]
+    },
+    {
+        "id": "debug_emergency",
+        "type": "debug",
+        "z": "tab_mqtt_flow",
+        "name": "6 Crisis reports (debug)",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1570,
+        "y": 540,
+        "wires": []
+    },
+    {
+        "id": "in_trace_1",
+        "type": "mqtt in",
+        "z": "tab_mqtt_flow",
+        "name": "trace/#",
+        "topic": "trace/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "broker_mosquitto",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 1850,
+        "y": 120,
+        "wires": [
+            [
+                "layer_trace"
+            ]
+        ]
+    },
+    {
+        "id": "layer_trace",
+        "type": "function",
+        "z": "tab_mqtt_flow",
+        "name": "7 Decision traces",
+        "func": "// Display only: the last topic of this layer and one short value, at most twice per second.\nconst now = Date.now();\nif (now - (context.get(\"shownAt\") || 0) >= 500) {\n    const p = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\n    const value = p.risk_level || p.system_state || p.verdict || p.result || p.state\n        || p.evacuation_mode || p.kind || p.trigger || \"\";\n    node.status({ fill: \"green\", shape: \"dot\", text: `${msg.topic} ${value}`.slice(0, 64) });\n    context.set(\"shownAt\", now);\n}\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1850,
+        "y": 480,
+        "wires": [
+            [
+                "debug_trace"
+            ]
+        ]
+    },
+    {
+        "id": "debug_trace",
+        "type": "debug",
+        "z": "tab_mqtt_flow",
+        "name": "7 Decision traces (debug)",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1850,
+        "y": 540,
+        "wires": []
+    },
+    {
+        "id": "broker_mosquitto",
+        "type": "mqtt-broker",
+        "name": "Mosquitto",
+        "broker": "mosquitto",
+        "port": "1883",
+        "clientid": "",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": "4",
+        "keepalive": "60",
+        "cleansession": true,
+        "autoUnsubscribe": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthRetain": "false",
+        "birthPayload": "",
+        "birthMsg": {},
+        "closeTopic": "",
+        "closeQos": "0",
+        "closeRetain": "false",
+        "closePayload": "",
+        "closeMsg": {},
+        "willTopic": "",
+        "willQos": "0",
+        "willRetain": "false",
+        "willPayload": "",
+        "willMsg": {},
+        "userProps": "",
+        "sessionExpiry": ""
+    }
+]

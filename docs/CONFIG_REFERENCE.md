@@ -17,6 +17,7 @@ All files are loaded into Pydantic v2 models with unknown keys rejected: configu
 | `CONFIG_DIR` | `config` | all Python services | Directory with the YAML files below. |
 | `SCENARIOS_DIR` | `scenarios` | simulator, bench | Directory with scenario files. |
 | `RUNS_DIR` | `runs` | recorder, bench | Output directory for run logs. |
+| `RESULTS_DIR` | `results` | bench | Output directory for batch results (`<batch>/runs.csv`, `summary.md`, replay files). |
 
 ## 2. `config/factory_topology.yaml`
 Blocks, machines and sensors (PLAN §3). `runtime` instantiates all agents from this file and the simulator creates all sensor nodes from it.
@@ -83,12 +84,13 @@ zone_indicators:
   smoke: { notice: 0.5, warning: 2.0 }
 calm: { ratio: 0.8, verdict_quiet_s: 30 }
 hysteresis_s: 30
+trace_period_s: 10
 sources: { arc_recent_s: 10 }               # "electrical" confirmation source window
 risk_score: { scale: 60, max_below_critical: 84, min_critical: 85 }
 fire_origin_confidence_sources: 3          # confidence = min(1, active sources / 3)
 memory_s: 600                              # AgentMemory window
 zone:   { return_to_observation_s: 120, escalate_unresolved_critical_s: 60, derate_percent: 70 }
-factory: { a4_countdown_s: 30, man_down_escalation_s: 30, ineffective_suppression_s: 60 }
+factory: { a4_countdown_s: 30, man_down_escalation_s: 30, ineffective_suppression_s: 60, emergency_period_s: 5 }
 suppression: { ack_timeout_s: 5 }
 fire_support: { brief_period_s: 10 }
 guards: { suppress_requires_confirmation: false }   # G5, ablation only (PLAN §5.9)
@@ -130,7 +132,7 @@ raw_rate_hz: 2
 clock_period_s: 1
 heartbeat_period_s: 5
 plc_delay_s: 0.5
-noise_std: { temperature: 0.3, co: 0.3, co2: 5, o3: 2.0, h2: 0.3, smoke: 0.02, i: 0.2, u: 0.5, i_leak: 0.3, v_air: 0.05, direction: 2 }
+noise_std: { temperature: 0.3, co: 0.3, co2: 5, o3: 2.0, h2: 0.3, smoke: 0.02, i: 0.05, u: 0.5, i_leak: 0.3, v_air: 0.05, direction: 2 }
 sensor_offsets: { T1: 0.0, T2: -0.4, T3: 0.3 }
 link_default: { rssi_dbm: -60, packet_loss_pct: 0.5, battery_pct: 90 }
 workers: { evacuation_period_s: 5, evacuation_per_period: 2 }
@@ -210,7 +212,7 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
 | `dead` | — | No samples and no heartbeat. |
 | `link` | `rssi_dbm`, `packet_loss_pct`, `battery_pct` (each optional) | Overrides the reported link quality. |
 
-`sim/control` with `action = inject_fault` uses the same structure; `t` is replaced by the current simulation time.
+`drift`, `spikes` and `stuck` are supported on temperature nodes only (scenario validation rejects them elsewhere); `dead` and `link` work on every node. `sim/control` with `action = inject_fault` uses the same structure; `t` is replaced by the current simulation time.
 
 ### 5.3. Expected Items
 
@@ -267,7 +269,12 @@ Serves the static dashboard from the mounted directory `/data/ui` at `http://loc
 ```javascript
 module.exports = {
     // ...defaults...
-    httpStatic: '/data/ui',
-    httpStaticRoot: '/ui/',
+    flowFile: "flows.json",
+    flowFilePretty: true,
+    credentialSecret: false,   // the flows hold no credentials (anonymous broker)
+    httpStatic: "/data/ui",
+    httpStaticRoot: "/ui/",
 };
 ```
+
+The whole directory `infra/nodered` is mounted as `/data` (compose service `node-red`, profile `ui`). Files that Node-RED creates there at runtime (`.config.*.json`, `.flows.json.backup`, `package.json`, `lib/`, `node_modules/`) are ignored by git.
