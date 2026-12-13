@@ -8,7 +8,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self
+from string import Template
+from typing import Any, Literal, Self
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -394,6 +395,44 @@ def load_config(config_dir: str | Path | None = None) -> AppConfig:
     )
 
 
+class LlmConfig(ConfigModel):
+    provider: Literal["ollama"] = "ollama"
+    base_url: str = Field(pattern=r"^https?://[^\s/]+(?:/[^\s]*)?$")
+    model: str = Field(min_length=1)
+    temperature: float = Field(ge=0, allow_inf_nan=False)
+    seed: int
+    num_ctx: int = Field(gt=0)
+    num_predict: int = Field(gt=0)
+    keep_alive: str = Field(min_length=1)
+    timeout_s: float = Field(gt=0, allow_inf_nan=False)
+    max_concurrency: int = Field(gt=0)
+    max_attempts: int = Field(gt=0)
+    tools: bool
+    max_tool_rounds: int = Field(ge=0)
+    recursion_limit: int = Field(gt=0)
+    target_sim_latency_s: float = Field(gt=0, allow_inf_nan=False)
+
+
+def load_llm_config(config_dir: str | Path, environ: Mapping[str, str] | None = None) -> LlmConfig:
+    """Load LLM settings on demand. Substitute environment values after parsing YAML."""
+    env = os.environ if environ is None else environ
+    values = _read_yaml(Path(config_dir) / "llm.yaml")
+    if not isinstance(values, dict):
+        raise ValueError("llm.yaml must contain a mapping")
+    variables = dict(env)
+    variables["OLLAMA_BASE_URL"] = env.get("OLLAMA_BASE_URL") or "http://localhost:11434"
+    for key, value in values.items():
+        if isinstance(value, str):
+            try:
+                values[key] = Template(value).substitute(variables)
+            except KeyError as exc:
+                raise ValueError(f"llm.yaml: missing environment variable {exc}") from exc
+    for key, variable in (("model", "LLM_MODEL"), ("provider", "LLM_PROVIDER")):
+        if env.get(variable):
+            values[key] = env[variable]
+    return LlmConfig.model_validate(values)
+
+
 # Environment variables (CONFIG_REFERENCE §1)
 
 
@@ -402,7 +441,7 @@ class Settings(ConfigModel):
     mqtt_port: int = 1883
     sim_speed: float = Field(default=1.0, ge=0.05, le=20.0)
     decision_engine: DecisionEngine = DecisionEngine.DETERMINISTIC
-    ollama_base_url: str = "http://ollama:11434"
+    ollama_base_url: str = "http://localhost:11434"
     llm_model: str | None = None
     config_dir: Path = Path("config")
     scenarios_dir: Path = Path("scenarios")

@@ -9,6 +9,7 @@ replay  --runs RESULTS_DIR/<batch> --agent machine|zone|factory|fire_support --e
 import argparse
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 from firesafety.bench.expected import check, meta_path, passed, read_log
@@ -23,13 +24,16 @@ from firesafety.bench.runner import (
     parse_seeds,
     run_batch,
 )
-from firesafety.common.config import Settings
+from firesafety.common.config import Settings, load_config, load_llm_config
 from firesafety.common.enums import DecisionEngine
 from firesafety.runtime.registry import deciders
 from firesafety.sim.scenario import load_scenario_by_id
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    if args.engine == DecisionEngine.LANGGRAPH.value and args.agents != "none":
+        print("LangGraph is available in zone replay. Closed-loop runtime is pending P9.", file=sys.stderr)
+        return 2
     settings = Settings.from_env()
     scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
     batch = args.batch or default_batch_name()
@@ -78,14 +82,77 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 def _cmd_replay(args: argparse.Namespace) -> int:
     batch_dir = Path(args.runs)
-    logs = [path for path in batch_runs(batch_dir) if path.exists()]
+    logs = batch_runs(batch_dir)
+    engine = DecisionEngine(args.engine)
+    sampled = bool(args.scenarios or args.changes_only or args.limit is not None)
+    if engine == DecisionEngine.DETERMINISTIC and not sampled:
+        logs = [path for path in logs if path.is_file()]
     if not logs:
         print(f"no run logs listed in {batch_dir / 'runs.txt'}", file=sys.stderr)
         return 2
-    decider = getattr(deciders(DecisionEngine(args.engine)), args.agent)
-    rows = run_replay(logs, args.agent, decider)
-    csv_path = write_replay(rows, batch_dir, args.agent, args.engine)
+    if any(not path.is_file() for path in logs):
+        print("A log listed in runs.txt is missing. Restore the JSONL or correct its path.", file=sys.stderr)
+        return 2
+    scenarios = {s.strip() for s in args.scenarios.split(",") if s.strip()} if args.scenarios else None
+    metadata = {}
+    if engine == DecisionEngine.LANGGRAPH:
+        if args.agent != "zone":
+            print("This Stage 2 checkpoint supports LangGraph replay for --agent zone.", file=sys.stderr)
+            return 2
+        try:
+            from firesafety.agents.decision.llm.deciders import LangGraphZoneDecider
+        except ModuleNotFoundError as exc:
+            if (exc.name or "").split(".")[0] not in {"langgraph", "langchain_core", "langchain_ollama"}:
+                raise
+            print("Install the Stage 2 dependencies with 'uv sync --extra llm'.", file=sys.stderr)
+            return 2
+        config_dir = Settings.from_env().config_dir
+        cfg = load_llm_config(config_dir).model_copy(update={"tools": False})
+        decider = LangGraphZoneDecider(load_config(config_dir), cfg)
+        metadata = {
+            "engine": args.engine,
+            "agent": args.agent,
+            "model": cfg.model,
+            "prompt_hash": decider.prompt_hash,
+            "config": cfg.model_dump(),
+            "scenarios": sorted(scenarios or []),
+            "changes_only": args.changes_only,
+            "limit": args.limit,
+        }
+    else:
+        decider = getattr(deciders(engine), args.agent)
+
+    def show_progress(done: int, total: int | None, mean_ms: float) -> None:
+        print(f"Replay {done}/{total or '?'}  mean {mean_ms:.0f} ms", flush=True)
+
+    try:
+        rows = run_replay(
+            logs,
+            args.agent,
+            decider,
+            scenarios=scenarios,
+            changes_only=args.changes_only,
+            limit=args.limit,
+            on_progress=show_progress if metadata else None,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"Cannot replay batch: {exc}", file=sys.stderr)
+        return 2
+    if not rows and (metadata or sampled):
+        print("No matching decision traces.", file=sys.stderr)
+        return 2
+    output = batch_dir
+    if metadata or sampled:
+        output = Path(tempfile.mkdtemp(prefix=f"replay-{args.engine}-{args.agent}-", dir=batch_dir))
+    if metadata:
+        metadata["decisions"] = len(rows)
+        (output / "replay.meta.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    csv_path = write_replay(rows, output, args.agent, args.engine)
+    if output != batch_dir:
+        print(f"CSV: {csv_path}")
     print(csv_path.with_suffix(".md").read_text(encoding="utf-8"))
+    if engine == DecisionEngine.LANGGRAPH:
+        return 0 if any(row.error is None for row in rows) else 1
     share = agreement(rows)
     return 0 if share == 1.0 else 1
 
@@ -117,6 +184,9 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--runs", required=True, help="batch directory RESULTS_DIR/<batch>")
     rep.add_argument("--agent", required=True, choices=AGENT_TYPES)
     rep.add_argument("--engine", default=DecisionEngine.DETERMINISTIC.value, choices=engines)
+    rep.add_argument("--scenarios", help="filter by comma-separated scenario IDs from run metadata")
+    rep.add_argument("--changes-only", action="store_true", help="first trace and changes per agent/run")
+    rep.add_argument("--limit", type=int, help="maximum number of decisions after filtering")
     rep.set_defaults(func=_cmd_replay)
 
     args = parser.parse_args(argv)

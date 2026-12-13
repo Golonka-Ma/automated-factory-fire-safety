@@ -12,8 +12,9 @@ All files are loaded into Pydantic v2 models with unknown keys rejected: configu
 | `MQTT_PORT` | `1883` | all Python services | Broker port. |
 | `SIM_SPEED` | `1.0` | simulator | Simulation speed, range [0.05, 20]. Values below 1 dilate time for LLM runs (PLAN §2.4). |
 | `DECISION_ENGINE` | `deterministic` | runtime | `deterministic` or `langgraph` (PLAN §1.2). |
-| `OLLAMA_BASE_URL` | `http://ollama:11434` | runtime (Stage 2) | LLM server address (PLAN §7.7). |
-| `LLM_MODEL` | value from `llm.yaml` | runtime (Stage 2) | Overrides `model` in `llm.yaml`. |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Stage 2 replay | LLM server address (PLAN §7.7). |
+| `LLM_MODEL` | value from `llm.yaml` | Stage 2 replay | Overrides `model` in `llm.yaml`. |
+| `LLM_PROVIDER` | `ollama` | Stage 2 replay | Selects the LLM provider. |
 | `CONFIG_DIR` | `config` | all Python services | Directory with the YAML files below. |
 | `SCENARIOS_DIR` | `scenarios` | simulator, bench | Directory with scenario files. |
 | `RUNS_DIR` | `runs` | recorder, bench | Output directory for run logs. |
@@ -232,8 +233,9 @@ All items are edge-based: an occurrence is the moment the condition **becomes** 
 LLM client settings (PLAN §7.7). `${VAR}` is replaced with the environment variable.
 
 ```yaml
-base_url: ${OLLAMA_BASE_URL}          # default http://ollama:11434
-model: qwen2.5:7b-instruct-q4_K_M     # [OPEN-7] list of models to compare
+provider: ollama
+base_url: ${OLLAMA_BASE_URL}          # host default http://localhost:11434
+model: qwen2.5:7b-instruct-q4_K_M     # D35; override with LLM_MODEL for 3B
 temperature: 0.0
 seed: 42
 num_ctx: 8192

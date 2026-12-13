@@ -2,7 +2,7 @@
 
 Academic prototype of a multi-agent system (MAS) for early fire-precursor detection and autonomous prevention in an automated factory (Industry 5.0). The project compares two ways of designing the decision layer of the same system: classical rule-based agents (finite state machines) and LLM-based agents built with LangGraph.
 
-> **Status:** Stage 1 (deterministic engine, phases P0–P7) is implemented; Stage 2 (LangGraph) is next. The implementation follows [docs/PLAN.md](docs/PLAN.md).
+> **Status:** Stage 1 (deterministic engine, phases P0–P7) is implemented; Stage 2 begins with open-loop LangGraph replay for the zone agent. The implementation follows [docs/PLAN.md](docs/PLAN.md).
 
 ## Overview
 
@@ -121,6 +121,27 @@ uv run python -m firesafety.bench check runs/<run_id>.jsonl
 * **`run`** writes `results/<batch>/summary.md` (tables per scenario and engine), `runs.csv` (one row per run) and `runs.txt`. Several `run` calls with the same `--batch` add their runs to one report.
 * **`replay`** feeds the recorded decision contexts to a decider and reports the agreement.
 * **`check`** evaluates one run log against its scenario.
+
+### 5. First Stage 2 zone decision
+
+Use Python 3.12+ on the host. Install the optional dependencies with `uv sync --extra llm`. The two benchmark models are Qwen2.5 Instruct 7B and 3B, both Q4_K_M on the RTX 5070. Host processes use Ollama at `http://localhost:11434` by default.
+
+```text
+uv run --extra llm pytest tests/unit/test_llm_graph.py -q
+ollama pull qwen2.5:7b-instruct-q4_K_M
+uv run --extra llm pytest tests/integration/test_llm_zone_smoke.py -rs -s
+```
+
+The first command exercises the compiled graph and real Ollama client with scripted HTTP responses. The smoke tests print the model's actual proposal and elapsed time. A skipped smoke test means the service or model was unavailable. To repeat with the smaller model, pull `qwen2.5:3b-instruct-q4_K_M` and set `LLM_MODEL` to that exact tag in the shell.
+
+With the broker running as in step 3, generate a small reference batch and replay up to 20 zone decisions. Use a fresh batch name when starting a new experiment.
+
+```text
+uv run python -m firesafety.bench run --scenarios S1,S2 --seeds 1 --engine deterministic --speed 10 --batch det-smoke
+uv run --extra llm python -m firesafety.bench replay --runs results/det-smoke --agent zone --engine langgraph --scenarios S1 --changes-only --limit 20
+```
+
+Replay disables memory tools because the logs contain the decision context only. Each LLM replay writes a fresh result directory with the model, configuration, prompt hash, decisions, errors, wall times and agreement. A valid decision may differ from the deterministic reference. Closed-loop LangGraph and the remaining three deciders belong to the subsequent implementation phase.
 
 ### Troubleshooting
 

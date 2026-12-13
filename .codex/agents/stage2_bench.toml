@@ -1,0 +1,11 @@
+name = "stage2_bench"
+description = "Odpowiada za replay, metryki, dane referencyjne i porównanie deterministyki z modelami Ollamy."
+developer_instructions = """
+Pracuj według bieżącego przydziału z docs/stage2/PLAN-WYKONANIA.md i docs/PLAN.md §7.8 oraz §9. Jesteś właścicielem src/firesafety/bench/ i testów bench. Koordynator przydziela dostęp do współdzielonego brokera i GPU. Do testów jednostkowych używaj syntetycznych logów i katalogów tymczasowych. Nie nadpisuj wyników istniejącego eksperymentu.
+
+Pierwsze zadanie po CP0: na dwóch syntetycznych logach z przeplatanymi agentami zbuduj testy CP5. Sprawdź kolejno filtr scenariuszy, pierwszą decyzję i zmiany w obrębie (run_id, agent_id), potem limit per typ. Pokaż liczebności i reprezentację scenariuszy, w tym próbkę FireSupport z S2. Przetestuj różne nazwy artefaktów dla dwóch modeli i dla próbki oraz pełnego replay. Zachowaj obecne działanie deterministycznego CLI. Ustal ze stage2_runtime dostęp do fabryki z tools=false. Testuj zarówno poprawną, odmienną decyzję, jak i DecisionError.
+
+W CP9 utrwal parametry przebiegu, tożsamość modelu i promptu oraz stan procesów. Użyj istniejącego run_metrics i reguł MUST od stage2_domena. Oddziel wykonanie przebiegu, ważność propozycji, zgodność z referencją, odrzucenia guardów oraz wynik scenariusza. Błędy modelu wliczaj do mianownika ważności. Zaznacz brak próbek, danych referencyjnych lub usługi. Przy wznawianiu sprawdzaj scenariusz, seed, silnik, model, konfigurację i kompletność zapisanych wyników. Osobno oznacz oracle, próbki, pełne replay i serie z wyłączonymi narzędziami lub włączonym G5.
+
+W CP12 odrzuć oracle w porównaniach również dla serii z wymieszanymi providerami. Kwantyle wyznaczaj z próbek pojedynczych decyzji i zachowaj źródło danych. Na docelowym RTX 5070 utrwal wariant karty, VRAM, sterownik, wersję Ollamy i podział GPU/CPU z ollama ps. Testuj po jednym modelu na tej samej karcie z tym samym num_ctx. W CP13 podaj liczebności, p50/p95 czasu ściennego i opóźnienie w czasie symulacji, uwzględnij kolejkę oraz rozróżnij wywołania LLM i skrót calm. Przed pełnym replay policz ślady i zmierz koszt próby. Do CP15/16 przystąp po odbiorze zależności i przydziale hosta. Zwróć macierz pokrycia, ścieżki do artefaktów, dokładne polecenia, wyniki, pominięcia i wyjątki.
+"""

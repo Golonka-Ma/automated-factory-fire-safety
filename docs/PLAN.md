@@ -683,11 +683,11 @@ The same `build_decision_graph` serves all four LLM deciders. They differ only i
 * While a decision is in flight, new triggers for the same agent are coalesced (latest wins, §2.3). The event loop MUST NOT block.
 
 ### 7.7. LLM Server and Models
-Client settings are in `config/llm.yaml` (format and defaults: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §6). Defaults: model `qwen2.5:7b-instruct-q4_K_M` **[OPEN-7]**, `temperature 0`, fixed `seed`, `num_ctx 8192`, `timeout_s 30`, `max_concurrency 1`, `tools: true`.
+Client settings are in `config/llm.yaml` (format and defaults: [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) §6). Defaults: model `qwen2.5:7b-instruct-q4_K_M` (D35), `temperature 0`, fixed `seed`, `num_ctx 8192`, `timeout_s 30`, `max_concurrency 1`, `tools: true`.
 
 * One shared `ChatOllama` instance for all deciders.
-* **Linux host:** compose service `ollama` with image `ollama/ollama:rocm` and devices `/dev/kfd`, `/dev/dri`. The RX 6800 (gfx1030) needs no `HSA_OVERRIDE_GFX_VERSION`.
-* **Windows host:** Docker Desktop (WSL2) is not expected to give ROCm access to an RX 6800. Run the native Ollama app and set `OLLAMA_BASE_URL=http://host.docker.internal:11434`. **[OPEN-6]**
+* **Benchmark host (D34):** NVIDIA RTX 5070 with Ollama on the host. A host-side bench uses `http://localhost:11434`. For a client in Docker Desktop, verify connectivity to `http://host.docker.internal:11434` from that container.
+* Record the host OS, card variant, VRAM, driver, Ollama version and actual GPU placement during preflight. Compare the 7B and 3B Q4_K_M models one at a time on the same host.
 * `temperature = 0` with a fixed `seed` reduces but does not guarantee determinism; LLM runs are repeated (§9).
 
 ### 7.8. Latency and Time Dilation
@@ -870,7 +870,8 @@ Takes the contexts recorded in the traces of reference runs (usually determinist
 | D31 | 2026-12-03 | P7 Node-RED choices: optional service `node-red` (image `nodered/node-red:latest`, profile `ui`) with `infra/nodered` mounted as `/data`; one `mqtt in` node per topic pattern, the nodes of a layer feed one formatting-only layer node; perception uses the reader topics per domain instead of `block/+/machine/+/+`, which would also match machine statuses; `credentialSecret: false` (the flows hold no credentials); the dashboard vendors MQTT.js 5.x as `mqtt.min.js`. | `node.status` can only be set from a `function` node, and layers with several patterns need several subscriptions; keeps the layers disjoint. |
 | D32 | 2026-12-04 | Bench pre-flight check: `run_one` refuses to start while another simulator, runtime or recorder publishes `sim/clock` or `sim/ready`; spawned processes are killed when a run is interrupted; bench-mode runtime and recorder exit when their run does not start within 60 s. | A full batch failed because the `docker compose` services were still running: the idle clock of their simulator made the bench runtime rebuild all agents on every clock message, and their runtime answered with a second set of agents. |
 | D33 | 2026-12-04 | Current noise `noise_std.i` lowered from 0.2 A to 0.05 A (`config/simulator.yaml`). | On the 10 A battery racks, 0.2 A is 2 % per phase; the phase asymmetry ((max − min) / mean, from 3 s medians, a single sample at the start of a run) reached the 5 % NOTICE threshold from noise alone in about 25 % of the runs, so S2 and S2-veto seeds 6, 8 and 10 reported `B2.R-12` NOTICE before the hydrogen rise (t = 1, 44, 65 s). With 0.05 A no false NOTICE occurred in 20 000 simulated runs; the random sequence is unchanged, only the current noise is scaled. |
+| D34 | 2026-12-13 | Use the owner's RTX 5070 for benchmarks (OPEN-6), with Ollama on the host. Record OS, VRAM and driver at the workstation. | Both models use the same available hardware. |
+| D35 | 2026-12-13 | Compare `qwen2.5:7b-instruct-q4_K_M` (default) and `qwen2.5:3b-instruct-q4_K_M` (OPEN-7). | Control model family and quantization when comparing sizes. |
 
 ### 13.2. Open Questions
-* **[OPEN-6]** Target hardware and OS for benchmark runs; where Ollama runs. Must be resolved before P8.
-* **[OPEN-7]** Which models are compared (e.g. one 3B and one 7B model). Must be resolved before P8.
+Hardware selection and model selection are recorded in D34–D35. Target-host validation and time calibration are pending measurements.
