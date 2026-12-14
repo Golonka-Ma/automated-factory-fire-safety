@@ -6,9 +6,6 @@ then the simulator with `--autostart --wait-for ...`. All processes exit by them
 output goes to `RUNS_DIR/<run_id>.<component>.log`. Then the run log is checked against the scenario's
 expected items.
 
-
-
-
 A batch (`run_batch`) appends the log path of every run to `RESULTS_DIR/<batch>/runs.txt` and then writes
 the report of all runs listed there, so several `bench run` calls (engines, models) can share one batch.
 """
@@ -28,7 +25,8 @@ from firesafety.bench.expected import ItemResult, check, meta_path, passed, read
 from firesafety.bench.metrics import load_run
 from firesafety.bench.report import write_report
 from firesafety.common import ids, topics
-from firesafety.common.config import Settings
+from firesafety.common.config import Settings, load_llm_config
+from firesafety.common.enums import DecisionEngine
 from firesafety.common.envelope import utc_now_iso
 from firesafety.common.mqtt import MqttBus, Payload, run_async
 from firesafety.sim.scenario import load_scenario_by_id
@@ -118,6 +116,8 @@ def run_one(
         "agents": agents,
         "started": utc_now_iso(),
     }
+    if engine == DecisionEngine.LANGGRAPH.value and agents:
+        meta["model"] = load_llm_config(settings.config_dir).model  # the runtime inherits LLM_MODEL
     meta_path(log_path).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     env = {

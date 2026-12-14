@@ -31,10 +31,10 @@ from firesafety.sim.scenario import load_scenario_by_id
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    if args.engine == DecisionEngine.LANGGRAPH.value and args.agents != "none":
-        print("LangGraph is available in zone replay. Closed-loop runtime is pending P9.", file=sys.stderr)
-        return 2
     settings = Settings.from_env()
+    if args.engine == DecisionEngine.LANGGRAPH.value and args.agents != "none":
+        model = load_llm_config(settings.config_dir).model
+        print(f"LangGraph engine (interim, D39): zone agents use {model}; other agents are deterministic.")
     scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
     batch = args.batch or default_batch_name()
 
