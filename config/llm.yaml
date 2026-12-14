@@ -9,7 +9,7 @@ keep_alive: 30m
 timeout_s: 30
 max_concurrency: 1
 max_attempts: 2
-tools: false
+tools: true
 max_tool_rounds: 3
 recursion_limit: 20
 target_sim_latency_s: 2
