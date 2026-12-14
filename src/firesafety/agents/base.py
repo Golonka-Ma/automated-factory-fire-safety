@@ -38,3 +38,6 @@ class BaseAgent:
 
     async def on_tick(self, now: float) -> None:
         """Called once per simulated second while a run is running."""
+
+    async def stop(self) -> None:
+        """Called before the agent is discarded (new run, shutdown); cancels background work."""

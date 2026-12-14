@@ -1,5 +1,6 @@
 """Zone Agent shell (PLAN §5.4.1, §5.4.2): zone risk, confirmation, timers, incident, commands, status.
 
+
 The decider (deterministic FSM or LangGraph) proposes the next state and the commands; the shell checks
 them with the guards (PLAN §5.9), sends them and tracks their acks.
 """
@@ -317,6 +318,13 @@ class ZoneAgent(DecisionAgent):
         except DecisionError as exc:
             error = str(exc)
         wall_ms = (time.perf_counter() - started) * 1000.0
+        # A slow (LLM) decision runs in the background; the zone may have changed meanwhile. A deterministic
+        # decision returns without yielding, so these checks never fire in Stage 1.
+        if self.stopped:
+            return
+        if self.state != ctx.system_state or self.incident_id != ctx.incident_id:
+            self.request_decision(trigger)
+            return
         outcome = (
             check_zone_proposal(ctx, proposal, self.config.rules.guards)
             if proposal is not None
@@ -324,6 +332,18 @@ class ZoneAgent(DecisionAgent):
         )
         command_key = tuple((c.action, c.machine_id, c.percent, c.mode) for c in outcome.commands)
         key = (outcome.next_state, command_key)
+        if meta.get("llm") or error:
+            actions = ", ".join(f"{c.action} {c.machine_id or c.mode or ''}" for c in outcome.commands)
+            log.info(
+                "%s t=%.0f %s -> %s [%s] %.1f s%s",
+                self.agent_id,
+                now,
+                trigger,
+                outcome.next_state.value,
+                actions,
+                wall_ms / 1000.0,
+                f" error: {error}" if error else f" | {proposal.reason if proposal else ''}",
+            )
         await self.publish_trace(
             trigger=trigger,
             triggered_at=now,
@@ -337,7 +357,7 @@ class ZoneAgent(DecisionAgent):
         )
         if proposal is None:
             return
-        await self._apply(outcome, proposal.reason, now)
+        await self._apply(outcome, proposal.reason, self.clock.now)
 
     async def _apply(self, outcome: GuardOutcome, reason: str, now: float) -> None:
         previous = self.state
