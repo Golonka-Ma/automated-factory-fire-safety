@@ -688,6 +688,7 @@ Client settings are in `config/llm.yaml` (format and defaults: [CONFIG_REFERENCE
 * One shared `ChatOllama` instance for all deciders.
 * **Benchmark host (D34):** NVIDIA RTX 5070 with Ollama on the host. A host-side bench uses `http://localhost:11434`. For a client in Docker Desktop, verify connectivity to `http://host.docker.internal:11434` from that container.
 * Record the host OS, card variant, VRAM, driver, Ollama version and actual GPU placement during preflight. Compare the 7B and 3B Q4_K_M models one at a time on the same host.
+* **Development and demo host:** AMD RX 6800 (16 GB) with the native Ollama app on Windows. Ollama's ROCm backend on Windows supports only RDNA3 cards, so this card runs on Ollama's Vulkan backend. Its latencies are not mixed with benchmark results from the D34 host.
 * `temperature = 0` with a fixed `seed` reduces but does not guarantee determinism; LLM runs are repeated (§9).
 
 ### 7.8. Latency and Time Dilation
@@ -872,6 +873,7 @@ Takes the contexts recorded in the traces of reference runs (usually determinist
 | D33 | 2026-12-04 | Current noise `noise_std.i` lowered from 0.2 A to 0.05 A (`config/simulator.yaml`). | On the 10 A battery racks, 0.2 A is 2 % per phase; the phase asymmetry ((max − min) / mean, from 3 s medians, a single sample at the start of a run) reached the 5 % NOTICE threshold from noise alone in about 25 % of the runs, so S2 and S2-veto seeds 6, 8 and 10 reported `B2.R-12` NOTICE before the hydrogen rise (t = 1, 44, 65 s). With 0.05 A no false NOTICE occurred in 20 000 simulated runs; the random sequence is unchanged, only the current noise is scaled. |
 | D34 | 2026-12-13 | Use the owner's RTX 5070 for benchmarks (OPEN-6), with Ollama on the host. Record OS, VRAM and driver at the workstation. | Both models use the same available hardware. |
 | D35 | 2026-12-13 | Compare `qwen2.5:7b-instruct-q4_K_M` (default) and `qwen2.5:3b-instruct-q4_K_M` (OPEN-7). | Control model family and quantization when comparing sizes. |
+| D39 | 2026-12-14 | Interim Stage 2 closed loop: `DECISION_ENGINE=langgraph` uses the LangGraph zone decider and keeps the machine, factory and fire-support deciders deterministic (their traces say `deterministic`) until P9 adds the other three. A decision agent with the LangGraph engine runs its decisions in a background task: one decision in flight, later triggers coalesced, `stop()` cancels it when a new run starts. The zone shell drops a proposal whose context became stale during the decision (state or incident changed) and decides again, and applies the result at the time the decision returns. Bench runs record the LLM model in the run metadata. (D36–D38 are reserved by the Stage 2 plan.) | A demonstration and a first closed-loop comparison were needed before P9. Inline LLM calls blocked the MQTT read loop of the whole runtime, and triggers were 
 
 ### 13.2. Open Questions
 Hardware selection and model selection are recorded in D34–D35. Target-host validation and time calibration are pending measurements.

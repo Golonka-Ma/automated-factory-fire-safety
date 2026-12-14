@@ -11,10 +11,10 @@ All files are loaded into Pydantic v2 models with unknown keys rejected: configu
 | `MQTT_HOST` | `localhost` | all Python services | Broker host. Commands run on the host (tests, bench) use `localhost`; `docker-compose.yml` sets `mosquitto` for containers. |
 | `MQTT_PORT` | `1883` | all Python services | Broker port. |
 | `SIM_SPEED` | `1.0` | simulator | Simulation speed, range [0.05, 20]. Values below 1 dilate time for LLM runs (PLAN §2.4). |
-| `DECISION_ENGINE` | `deterministic` | runtime | `deterministic` or `langgraph` (PLAN §1.2). |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Stage 2 replay | LLM server address (PLAN §7.7). |
-| `LLM_MODEL` | value from `llm.yaml` | Stage 2 replay | Overrides `model` in `llm.yaml`. |
-| `LLM_PROVIDER` | `ollama` | Stage 2 replay | Selects the LLM provider. |
+| `DECISION_ENGINE` | `deterministic` | runtime | `deterministic` or `langgraph` (PLAN §1.2). For now `langgraph` replaces only the zone decider (PLAN §13.1, D39). |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | runtime, bench (Stage 2) | LLM server address (PLAN §7.7). |
+| `LLM_MODEL` | value from `llm.yaml` | runtime, bench (Stage 2) | Overrides `model` in `llm.yaml`. |
+| `LLM_PROVIDER` | `ollama` | runtime, bench (Stage 2) | Selects the LLM provider. |
 | `CONFIG_DIR` | `config` | all Python services | Directory with the YAML files below. |
 | `SCENARIOS_DIR` | `scenarios` | simulator, bench | Directory with scenario files. |
 | `RUNS_DIR` | `runs` | recorder, bench | Output directory for run logs. |

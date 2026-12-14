@@ -2,7 +2,8 @@
 
 Academic prototype of a multi-agent system (MAS) for early fire-precursor detection and autonomous prevention in an automated factory (Industry 5.0). The project compares two ways of designing the decision layer of the same system: classical rule-based agents (finite state machines) and LLM-based agents built with LangGraph.
 
-> **Status:** Stage 1 (deterministic engine, phases P0–P7) is implemented; Stage 2 begins with open-loop LangGraph replay for the zone agent. The implementation follows [docs/PLAN.md](docs/PLAN.md).
+> **Status:** Stage 1 (deterministic engine, phases P0–P7) is implemented; Stage 2 is in progress: the zone agent has a LangGraph decider (replay and closed loop); the machine, factory and fire-support deciders follow. The implementation follows [docs/PLAN.md](docs/PLAN.md).
+
 
 ## Overview
 
@@ -124,7 +125,7 @@ uv run python -m firesafety.bench check runs/<run_id>.jsonl
 
 ### 5. First Stage 2 zone decision
 
-Use Python 3.12+ on the host. Install the optional dependencies with `uv sync --extra llm`. The two benchmark models are Qwen2.5 Instruct 7B and 3B, both Q4_K_M on the RTX 5070. Host processes use Ollama at `http://localhost:11434` by default.
+Use Python 3.12+ on the host. Install the optional dependencies with `uv sync --extra llm`. The two benchmark models are Qwen2.5 Instruct 7B and 3B, both Q4_K_M on the RTX 5070. Host processes use Ollama at `http://localhost:11434` by default. On Windows with an AMD RX 6800, Ollama runs the models on its Vulkan backend (its ROCm backend on Windows supports only RDNA3 cards); check with `ollama ps` that the model is on the GPU.
 
 ```text
 uv run --extra llm pytest tests/unit/test_llm_graph.py -q
@@ -141,7 +142,30 @@ uv run python -m firesafety.bench run --scenarios S1,S2 --seeds 1 --engine deter
 uv run --extra llm python -m firesafety.bench replay --runs results/det-smoke --agent zone --engine langgraph --scenarios S1 --changes-only --limit 20
 ```
 
-Replay disables memory tools because the logs contain the decision context only. Each LLM replay writes a fresh result directory with the model, configuration, prompt hash, decisions, errors, wall times and agreement. A valid decision may differ from the deterministic reference. Closed-loop LangGraph and the remaining three deciders belong to the subsequent implementation phase.
+Replay disables memory tools because the logs contain the decision context only. Each LLM replay writes a fresh result directory with the model, configuration, prompt hash, decisions, errors, wall times and agreement. A valid decision may differ from the deterministic reference.
+
+### 6. Zone agent on the LLM in closed loop (interim)
+
+With `DECISION_ENGINE=langgraph` the zone agents decide with the LLM; the machine, factory and fire-support agents stay deterministic until their LangGraph deciders exist (PLAN §13.1, D39). LLM decisions run in the background, so the runtime keeps receiving messages while the model answers, and triggers that arrive meanwhile are merged into one more decision.
+
+Dashboard, with the runtime on the host and the other services in Docker (do not start the compose `runtime` service at the same time):
+
+```text
+docker compose --profile ui up -d mosquitto simulator recorder node-red
+$env:DECISION_ENGINE = "langgraph"        # PowerShell; bash: export DECISION_ENGINE=langgraph
+uv run --extra llm python -m firesafety.runtime
+```
+
+Open http://localhost:1880/ui/, choose S1 or S2 and a speed between 0.5 and 1. The event log shows the reasons written by the model for `zone.B1` and `zone.B2`.
+
+Bench, closed loop with scenario checks and metrics (only the broker may run):
+
+```text
+uv run --extra llm python -m firesafety.bench run --scenarios S1,S2 --seeds 1 --engine langgraph --speed 1 --batch llm-smoke
+```
+
+The run metadata records the model (`LLM_MODEL` or `llm.yaml`), so runs of several models and of the deterministic engine can share one batch and appear as separate rows in `summary.md`. Keep the speed low enough that one decision takes at most about 2 s of simulation time (PLAN §7.8).
+
 
 ### Troubleshooting
 
