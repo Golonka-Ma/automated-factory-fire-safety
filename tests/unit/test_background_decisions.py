@@ -1,63 +1,174 @@
-# ruff: noqa: E402
-"""Closed loop with the LangGraph engine and the test-only oracle provider (D36); no Ollama is needed.
+"""Background decisions of slow (LangGraph) deciders (D39): the shells keep receiving messages."""
 
-
-All four decision agents decide through the real LangGraph path (graph, tool loop, structured output); the
-oracle answers with the Stage 1 decisions, so S1 and S2 must pass exactly like the deterministic engine. Needs
-the broker (`docker compose up -d mosquitto`, nothing else running) and the `llm` extra.
-"""
-
-import json
-import socket
+import asyncio
 from pathlib import Path
 
-import pytest
-
-pytest.importorskip("langgraph")
-
-
-from firesafety.bench.expected import meta_path, read_log
-from firesafety.bench.runner import run_one
-from firesafety.common.config import Settings
-
-pytestmark = pytest.mark.integration
-
-
-ROOT = Path(__file__).resolve().parents[2]
-SPEED = 10.0  # margin for the Python overhead of the LangGraph path at a single LLM slot
-
-
-@pytest.fixture
-def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Settings:
-    # The bench passes the environment to the runtime it starts.
-    monkeypatch.setenv("LLM_PROVIDER", "oracle")
-    monkeypatch.delenv("LLM_AGENTS", raising=False)
-    settings = Settings.from_env().model_copy(
-        update={"config_dir": ROOT / "config", "scenarios_dir": ROOT / "scenarios", "runs_dir": tmp_path}
-    )
-    try:
-        socket.create_connection((settings.mqtt_host, settings.mqtt_port), timeout=1.0).close()
-    except OSError:
-        pytest.skip(f"MQTT broker not reachable at {settings.mqtt_host}:{settings.mqtt_port}")
-    return settings
-
-
-@pytest.mark.parametrize(
-    ("scenario_id", "agent_types"),
-    [("S1", {"machine", "zone"}), ("S2", {"machine", "zone", "factory", "fire_support"})],
+from firesafety.agents.decision.contracts import (
+    DecisionResult,
+    MachineContext,
+    MachineProposal,
+    ZoneContext,
+    ZoneProposal,
 )
-def test_oracle_closed_loop_passes_like_stage_1(settings: Settings, scenario_id: str, agent_types: set[str]):
-    result = run_one(scenario_id, 1, "langgraph", SPEED, True, settings)
-    runtime_log = settings.runs_dir / f"{result.run_id}.runtime.log"
-    report = "\n".join(r.format() for r in result.results)
-    assert result.passed, f"{result.run_id}:\n{report}\n{runtime_log.read_text('utf-8')[-3000:]}"
+from firesafety.agents.decision.deterministic.machine import decide_machine
+from firesafety.agents.decision.deterministic.zone import decide_zone
+from firesafety.agents.decision.machine import MachineAgent
+from firesafety.agents.decision.shell import DecisionAgent
+from firesafety.agents.decision.zone import ZoneAgent
+from firesafety.agents.memory import MemoryView
+from firesafety.common import topics
+from firesafety.common.clock import SimClock
+from firesafety.common.config import load_config
+from firesafety.common.enums import DecisionEngine, IsolationState, RiskLevel, SystemState
+from firesafety.common.envelope import make
+from firesafety.common.messages import GasReading, MachineFeatures, MachineStatus, OperatorReset
+from firesafety.common.mqtt import FakeBus, Payload
 
-    traces = [payload for topic, payload in read_log(result.log_path) if topic.startswith("trace/")]
-    llm = [t for t in traces if t.get("llm")]
-    assert {t["src"].split(".")[0] for t in llm} == agent_types
-    assert all(t["engine"] == "langgraph" for t in llm)
-    assert all(t["llm"]["model"] == "oracle" and t["llm"]["tool_rounds"] == 1 for t in llm)
-    assert not [t["error"] for t in traces if t.get("error")]
-    assert not [t["guard_rejections"] for t in traces if t.get("guard_rejections")]
-    meta = json.loads(meta_path(result.log_path).read_text("utf-8"))
-    assert meta["model"] == "oracle"
+CONFIG = load_config(Path(__file__).resolve().parents[2] / "config")
+RUN = "R"
+
+
+class GatedZoneDecider:
+    """Deterministic zone decisions that wait until the test opens the gate (a stand-in for a slow LLM)."""
+
+    def __init__(self) -> None:
+        self.gate = asyncio.Event()
+        self.gate.set()
+        self.contexts: list[ZoneContext] = []
+
+    async def decide(self, ctx: ZoneContext, mem: MemoryView) -> DecisionResult[ZoneProposal]:
+        self.contexts.append(ctx)
+        await self.gate.wait()
+        return DecisionResult(decide_zone(ctx))
+
+
+async def _zone() -> tuple[FakeBus, SimClock, ZoneAgent, GatedZoneDecider]:
+    clock = SimClock()
+    clock.run_id = RUN
+    bus = FakeBus()
+    decider = GatedZoneDecider()
+    zone = ZoneAgent("B1", decider, bus, clock, CONFIG, DecisionEngine.LANGGRAPH)
+    await zone.start()
+    return bus, clock, zone, decider
+
+
+async def _warning(bus: FakeBus, clock: SimClock, t: float) -> None:
+    """Status of SZ-07 at WARNING, as its Machine Agent would publish it."""
+    clock.now = t
+    status = make(
+        MachineStatus,
+        src="test",
+        sim_time=t,
+        run_id=RUN,
+        risk_level=RiskLevel.WARNING,
+        reason="test",
+        risk_score=60,
+        level_since=t,
+        machine_sources=[],
+        features=MachineFeatures(),
+        isolation_state=IsolationState.ENERGIZED,
+        discharges_left=2,
+    )
+    await bus.publish(topics.machine_status("B1", "SZ-07"), status)
+
+
+async def _settle(agent: DecisionAgent) -> None:
+    """Let the background decision (and the decisions it coalesced) finish."""
+    for _ in range(200):
+        task = agent._task
+        if task is None or task.done():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("the background decision did not finish")
+
+
+def _commands(bus: FakeBus) -> list[Payload]:
+    return [payload for _, payload in bus.messages(topics.CMD_ALL)]
+
+
+async def test_slow_decision_does_not_block_and_coalesces_triggers() -> None:
+    bus, clock, zone, decider = await _zone()
+    decider.gate.clear()
+    await _warning(bus, clock, 90.0)  # returns although the decision is still running
+    await _warning(bus, clock, 91.0)
+    await _warning(bus, clock, 92.0)
+    await asyncio.sleep(0)
+    assert zone.state == SystemState.OBSERVATION
+    assert len(decider.contexts) == 1  # the later triggers wait as one coalesced trigger
+
+    clock.now = 93.0
+    decider.gate.set()
+    await _settle(zone)
+    assert zone.state == SystemState.PREVENTION
+    assert zone.state_since == 93.0  # applied when the decision returned, not when it was triggered
+    assert len(decider.contexts) == 2  # the first decision plus one for the coalesced triggers
+    assert [c["incident_id"] for c in _commands(bus)] == ["INC-B1-1"]  # one derate, not repeated
+
+
+async def test_stale_proposal_is_dropped_and_decided_again() -> None:
+    bus, clock, zone, decider = await _zone()
+    await _warning(bus, clock, 90.0)
+    await _settle(zone)
+    assert (zone.state, zone.incident_id) == (SystemState.PREVENTION, "INC-B1-1")
+
+    decider.gate.clear()
+    await _warning(bus, clock, 95.0)
+    await asyncio.sleep(0)  # the decision starts with the PREVENTION context of INC-B1-1 and waits
+    clock.now = 96.0
+    reset = make(OperatorReset, src="test", sim_time=96.0, run_id=RUN, target="B1")
+    await bus.publish(topics.OPERATOR_RESET, reset)
+    assert (zone.state, zone.incident_id) == (SystemState.OBSERVATION, None)
+
+    decider.gate.set()
+    await _settle(zone)
+    assert len(decider.contexts) == 3  # the stale proposal was dropped and the zone decided again
+    assert decider.contexts[2].system_state == SystemState.OBSERVATION
+    assert [c["incident_id"] for c in _commands(bus)] == ["INC-B1-1", "INC-B1-2"]
+
+
+async def test_stop_cancels_a_running_decision() -> None:
+    bus, clock, zone, decider = await _zone()
+    decider.gate.clear()
+    await _warning(bus, clock, 90.0)
+    await asyncio.sleep(0)
+    await zone.stop()
+    decider.gate.set()
+    await _warning(bus, clock, 91.0)  # ignored after stop
+    await asyncio.sleep(0)
+    assert zone.state == SystemState.OBSERVATION
+    assert _commands(bus) == []
+    assert len(decider.contexts) == 1
+
+
+class GatedMachineDecider:
+    """Deterministic machine decisions that wait until the test opens the gate."""
+
+    def __init__(self) -> None:
+        self.gate = asyncio.Event()
+        self.gate.set()
+
+    async def decide(self, ctx: MachineContext, mem: MemoryView) -> DecisionResult[MachineProposal]:
+        await self.gate.wait()
+        return DecisionResult(decide_machine(ctx))
+
+
+async def test_machine_level_is_applied_when_the_slow_decision_returns() -> None:
+    clock = SimClock()
+    clock.run_id = RUN
+    bus = FakeBus()
+    decider = GatedMachineDecider()
+    ref = CONFIG.topology.machine("B1", "SZ-07")
+    machine = MachineAgent(ref, decider, bus, clock, CONFIG, DecisionEngine.LANGGRAPH)
+    await machine.start()
+    decider.gate.clear()
+    clock.now = 10.0
+    sensors = {"G1": {"co": 16.0, "co2": 450.0, "o3": 130.0, "h2": 0.0, "smoke": 0.0}}
+    reading = make(GasReading, src="test", sim_time=10.0, run_id=RUN, sensors=sensors)
+    await bus.publish(topics.machine_reading("B1", "SZ-07", "gases"), reading)
+    await asyncio.sleep(0)
+    assert machine.level == RiskLevel.NORMAL  # the decision is still running
+
+    clock.now = 12.0
+    decider.gate.set()
+    await _settle(machine)
+    assert (machine.level, machine.level_since) == (RiskLevel.WARNING, 12.0)
