@@ -208,6 +208,13 @@ class FireSupportAgent(DecisionAgent):
         except DecisionError as exc:
             error = str(exc)
         wall_ms = (time.perf_counter() - started) * 1000.0
+        if self.stopped:
+            return  # a slow (LLM) decision outlived its run
+        current = self._emergency
+        if current is None or current.incident_id != ctx.incident_id or not self.psp_called:
+            return  # the incident changed during the decision; its next trigger decides again
+        text = proposal.origin_and_spread if proposal else ""
+        self.log_decision(trigger, now, "brief", wall_ms, meta, error, text)
         await self.publish_trace(
             trigger=trigger,
             triggered_at=now,

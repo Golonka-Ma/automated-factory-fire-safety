@@ -95,6 +95,23 @@ class DecisionAgent(BaseAgent):
         """Build the context, call the decider, apply the result. Implemented by each shell."""
         raise NotImplementedError
 
+    def log_decision(
+        self,
+        trigger: str,
+        triggered_at: float,
+        summary: str,
+        wall_ms: float,
+        meta: dict[str, Any],
+        error: str | None,
+        reason: str,
+    ) -> None:
+        """One INFO line per LLM decision or decider error in the runtime log (silent for Stage 1)."""
+        if not (meta.get("llm") or error):
+            return
+        tail = f" error: {error}" if error else f" | {reason}"
+        seconds = wall_ms / 1000
+        log.info("%s t=%.0f %s -> %s %.1f s%s", self.agent_id, triggered_at, trigger, summary, seconds, tail)
+
     async def publish_trace(
         self,
         *,

@@ -117,7 +117,9 @@ def run_one(
         "started": utc_now_iso(),
     }
     if engine == DecisionEngine.LANGGRAPH.value and agents:
-        meta["model"] = load_llm_config(settings.config_dir).model  # the runtime inherits LLM_MODEL
+        cfg = load_llm_config(settings.config_dir)  # the runtime inherits LLM_MODEL, LLM_PROVIDER, LLM_AGENTS
+        meta["model"] = cfg.model if cfg.provider == "ollama" else cfg.provider
+        meta["llm_agents"] = cfg.agents
     meta_path(log_path).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     env = {

@@ -33,8 +33,10 @@ from firesafety.sim.scenario import load_scenario_by_id
 def _cmd_run(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     if args.engine == DecisionEngine.LANGGRAPH.value and args.agents != "none":
-        model = load_llm_config(settings.config_dir).model
-        print(f"LangGraph engine (interim, D39): zone agents use {model}; other agents are deterministic.")
+        cfg = load_llm_config(settings.config_dir)
+        model = cfg.model if cfg.provider == "ollama" else cfg.provider
+        agents = ", ".join(cfg.agents)
+        print(f"LangGraph engine: {agents} use {model}; the other decision agents are deterministic.")
     scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
     batch = args.batch or default_batch_name()
 
@@ -96,11 +98,8 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     scenarios = {s.strip() for s in args.scenarios.split(",") if s.strip()} if args.scenarios else None
     metadata = {}
     if engine == DecisionEngine.LANGGRAPH:
-        if args.agent != "zone":
-            print("This Stage 2 checkpoint supports LangGraph replay for --agent zone.", file=sys.stderr)
-            return 2
         try:
-            from firesafety.agents.decision.llm.deciders import LangGraphZoneDecider
+            from firesafety.agents.decision.llm.deciders import LangGraphDecider
         except ModuleNotFoundError as exc:
             if (exc.name or "").split(".")[0] not in {"langgraph", "langchain_core", "langchain_ollama"}:
                 raise
@@ -108,11 +107,11 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             return 2
         config_dir = Settings.from_env().config_dir
         cfg = load_llm_config(config_dir).model_copy(update={"tools": False})
-        decider = LangGraphZoneDecider(load_config(config_dir), cfg)
+        decider = LangGraphDecider(args.agent, load_config(config_dir), cfg)
         metadata = {
             "engine": args.engine,
             "agent": args.agent,
-            "model": cfg.model,
+            "model": decider.model_name,
             "prompt_hash": decider.prompt_hash,
             "config": cfg.model_dump(),
             "scenarios": sorted(scenarios or []),

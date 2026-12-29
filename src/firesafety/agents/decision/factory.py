@@ -345,11 +345,27 @@ class FactoryAgent(DecisionAgent):
         except DecisionError as exc:
             error = str(exc)
         wall_ms = (time.perf_counter() - started) * 1000.0
+        # A slow (LLM) decision runs in the background; drop it if the factory changed meanwhile and decide
+        # again. A deterministic decision returns without yielding, so these checks never fire in Stage 1.
+        if self.stopped:
+            return
+        if self._stale(ctx):
+            self.request_decision(trigger)
+            return
         outcome = (
             check_factory_proposal(ctx, proposal, self._machines)
             if proposal is not None
             else FactoryGuardOutcome()
         )
+        summary = ", ".join(
+            [f"evacuate {b}" for b in outcome.evacuate_blocks]
+            + [f"cutoff {b}" for b in outcome.cutoff_blocks]
+            + [f"authority {b}" for b in outcome.take_suppression_authority]
+            + [f"suppress {c.block_id}.{c.machine_id}" for c in outcome.commands]
+            + (["A4"] if outcome.a4_request is not None else [])
+        )
+        reason = proposal.reason if proposal else ""
+        self.log_decision(trigger, now, f"[{summary}]", wall_ms, meta, error, reason)
         key = (
             tuple(outcome.evacuate_blocks),
             tuple(outcome.cutoff_blocks),
@@ -370,7 +386,21 @@ class FactoryAgent(DecisionAgent):
         )
         if proposal is None:
             return
-        await self._apply(outcome, proposal.reason, now)
+        await self._apply(outcome, proposal.reason, self.clock.now)
+
+    def _stale(self, ctx: FactoryContext) -> bool:
+        """True if the incident, the A4 request, the evacuation, the utilities or a block state changed since
+        the context was built."""
+        a4_state = self.a4.state if self.a4 is not None else None
+        ctx_a4_state = ctx.a4_request.state if ctx.a4_request is not None else None
+        return (
+            self.incident_id != ctx.incident_id
+            or a4_state != ctx_a4_state
+            or self.evacuation_mode != ctx.evacuation_mode
+            or self.evacuate_blocks != ctx.evacuate_blocks
+            or self.utilities != ctx.utilities
+            or any(self.blocks[b].system_state != blk.system_state for b, blk in ctx.blocks.items())
+        )
 
     async def _apply(self, outcome: FactoryGuardOutcome, reason: str, now: float) -> None:
         for b in outcome.evacuate_blocks:

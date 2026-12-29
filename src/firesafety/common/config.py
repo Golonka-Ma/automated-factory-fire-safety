@@ -395,9 +395,17 @@ def load_config(config_dir: str | Path | None = None) -> AppConfig:
     )
 
 
+LlmAgentType = Literal["machine", "zone", "factory", "fire_support"]
+LLM_AGENT_TYPES: tuple[LlmAgentType, ...] = ("machine", "zone", "factory", "fire_support")
+
+
 class LlmConfig(ConfigModel):
-    provider: Literal["ollama"] = "ollama"
+    # "oracle" is a test-only stand-in for Ollama that answers with the deterministic decision (D36).
+    provider: Literal["ollama", "oracle"] = "ollama"
+    # Agent types on the LangGraph decider when DECISION_ENGINE=langgraph; the others stay deterministic.
+    agents: list[LlmAgentType] = Field(default_factory=lambda: list(LLM_AGENT_TYPES))
     base_url: str = Field(pattern=r"^https?://[^\s/]+(?:/[^\s]*)?$")
+
     model: str = Field(min_length=1)
     temperature: float = Field(ge=0, allow_inf_nan=False)
     seed: int
@@ -430,6 +438,8 @@ def load_llm_config(config_dir: str | Path, environ: Mapping[str, str] | None = 
     for key, variable in (("model", "LLM_MODEL"), ("provider", "LLM_PROVIDER")):
         if env.get(variable):
             values[key] = env[variable]
+    if env.get("LLM_AGENTS"):
+        values["agents"] = [a.strip() for a in env["LLM_AGENTS"].split(",") if a.strip()]
     return LlmConfig.model_validate(values)
 
 

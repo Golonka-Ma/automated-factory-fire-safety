@@ -330,6 +330,14 @@ class MachineAgent(DecisionAgent):
             except DecisionError as exc:
                 error = str(exc)
             wall_ms = (time.perf_counter() - started) * 1000.0
+            if self.stopped:
+                return  # a slow (LLM) decision outlived its run
+            if proposal is not None:
+                groups = proposal.critical_reasons or proposal.warning_groups
+                summary, reason = f"{proposal.risk_level.value} {groups}", proposal.reason
+            else:
+                summary, reason = "no proposal", ""
+            self.log_decision(trigger, now, summary, wall_ms, meta, error, reason)
             key = (
                 None
                 if proposal is None
@@ -354,8 +362,10 @@ class MachineAgent(DecisionAgent):
             if proposal is None:
                 return
             self._proposal = proposal
-        self._apply_level(self._proposal.risk_level, now)
-        self._update_episode(f, now)
+        # Applied when the decision returns (equal to `now` for deterministic decisions).
+        applied = self.clock.now
+        self._apply_level(self._proposal.risk_level, applied)
+        self._update_episode(f, applied)
         numeric = f.model_dump(exclude={"arc_flag", "duty_state"})
         self.memory.record(now, {**numeric, "level": rank(self.level)})
         await self._publish_status(features=f, degraded=degraded, quality=quality)

@@ -332,18 +332,9 @@ class ZoneAgent(DecisionAgent):
         )
         command_key = tuple((c.action, c.machine_id, c.percent, c.mode) for c in outcome.commands)
         key = (outcome.next_state, command_key)
-        if meta.get("llm") or error:
-            actions = ", ".join(f"{c.action} {c.machine_id or c.mode or ''}" for c in outcome.commands)
-            log.info(
-                "%s t=%.0f %s -> %s [%s] %.1f s%s",
-                self.agent_id,
-                now,
-                trigger,
-                outcome.next_state.value,
-                actions,
-                wall_ms / 1000.0,
-                f" error: {error}" if error else f" | {proposal.reason if proposal else ''}",
-            )
+        actions = ", ".join(f"{c.action} {c.machine_id or c.mode or ''}" for c in outcome.commands)
+        summary = f"{outcome.next_state.value} [{actions}]"
+        self.log_decision(trigger, now, summary, wall_ms, meta, error, proposal.reason if proposal else "")
         await self.publish_trace(
             trigger=trigger,
             triggered_at=now,

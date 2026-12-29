@@ -5,6 +5,7 @@ drops every subscription of the old agents at once and builds a fresh set from t
 (memory, timers, incidents, verdicts) survives from one run to the next.
 """
 
+import asyncio
 import logging
 from typing import NamedTuple
 
@@ -44,6 +45,7 @@ log = logging.getLogger(__name__)
 
 class ScopedBus:
     """Bus view whose subscriptions can all be dropped with `clear()`.
+
 
     Each pattern is subscribed on the underlying bus once; a forwarder passes messages to the handlers
     currently registered for that pattern.
@@ -90,17 +92,16 @@ def build_agents(bus: Bus, clock: SimClock, config: AppConfig, settings: Setting
         agents.append(WorkerTrackerAgent(block_id, bus, clock, config))
     agents.append(DiagnosticAgent(bus, clock, config))
 
-    engine = settings.decision_engine
-    selected = deciders(engine, config, settings)
-    # Interim Stage 2 step (D39): only the zone agents have a LangGraph decider so far; the other decision
-    # agents stay deterministic and their traces say so.
-    other = DecisionEngine.DETERMINISTIC
+    selected = deciders(settings.decision_engine, config, settings)
+    # Each agent's traces name the engine of its own decider: with DECISION_ENGINE=langgraph, the agent types
+    # missing from `llm.yaml` `agents` stay deterministic (D40).
     for ref in topo.machines():
-        agents.append(MachineAgent(ref, selected.machine, bus, clock, config, other))
+        agents.append(MachineAgent(ref, selected.machine, bus, clock, config, engine_of(selected.machine)))
     for block_id in topo.blocks:
-        agents.append(ZoneAgent(block_id, selected.zone, bus, clock, config, engine))
-    agents.append(FactoryAgent(selected.factory, bus, clock, config, other))
-    agents.append(FireSupportAgent(selected.fire_support, bus, clock, config, other))
+        agents.append(ZoneAgent(block_id, selected.zone, bus, clock, config, engine_of(selected.zone)))
+    agents.append(FactoryAgent(selected.factory, bus, clock, config, engine_of(selected.factory)))
+    fire_support = selected.fire_support
+    agents.append(FireSupportAgent(fire_support, bus, clock, config, engine_of(fire_support)))
     agents.append(SuppressionAgent(bus, clock, config))
     agents.append(EvacuationAgent(bus, clock, config))
     return agents
@@ -113,28 +114,43 @@ class Deciders(NamedTuple):
     fire_support: FireSupportDecider
 
 
+DETERMINISTIC_DECIDERS = (
+    DeterministicMachineDecider,
+    DeterministicZoneDecider,
+    DeterministicFactoryDecider,
+    DeterministicFireSupportDecider,
+)
+
+
+def engine_of(decider: object) -> DecisionEngine:
+    """The engine label of a decider (written into the decision traces)."""
+    if isinstance(decider, DETERMINISTIC_DECIDERS):
+        return DecisionEngine.DETERMINISTIC
+    return DecisionEngine.LANGGRAPH
+
+
 def deciders(
     engine: DecisionEngine, config: AppConfig | None = None, settings: Settings | None = None
 ) -> Deciders:
     """Deciders of the selected engine (PLAN §1.2); deciders are stateless and shared by all instances.
 
-    `langgraph` (interim, D39): LangGraph zone decider, deterministic machine, factory and fire-support
-    deciders. It needs `config` and `settings` (for `config/llm.yaml`) and the `llm` extra.
+
+    `langgraph`: LangGraph deciders for the agent types listed in `llm.yaml` `agents` (default: all four),
+    deterministic deciders for the others (D40). All LangGraph deciders share one semaphore (PLAN §7.6). It
+    needs `config` and `settings` (for `config/llm.yaml`) and the `llm` extra.
     """
-    selected = Deciders(
-        DeterministicMachineDecider(),
-        DeterministicZoneDecider(),
-        DeterministicFactoryDecider(),
-        DeterministicFireSupportDecider(),
-    )
+    selected = Deciders(*(cls() for cls in DETERMINISTIC_DECIDERS))
     if engine == DecisionEngine.DETERMINISTIC:
         return selected
     if config is None or settings is None:
         raise ValueError("the langgraph engine needs the app configuration and the settings")
     # Imported here: the LLM stack is an optional extra that Stage 1 runs do not install.
-    from firesafety.agents.decision.llm.deciders import LangGraphZoneDecider
+    from firesafety.agents.decision.llm.deciders import LangGraphDecider
 
-    return selected._replace(zone=LangGraphZoneDecider(config, load_llm_config(settings.config_dir)))
+    llm_config = load_llm_config(settings.config_dir)
+    semaphore = asyncio.Semaphore(llm_config.max_concurrency)
+    llm = {a: LangGraphDecider(a, config, llm_config, semaphore=semaphore) for a in llm_config.agents}
+    return selected._replace(**llm)
 
 
 class Runtime:

@@ -1,20 +1,19 @@
 # Configuration and File Format Reference
-
 Technical reference for environment variables, configuration files and scenario files. The meaning of the values and the behavior they control are described in [PLAN.md](PLAN.md); references of the form "PLAN §x" point there. MQTT messages are described in [MQTT_CONTRACTS.md](MQTT_CONTRACTS.md).
 
 All files are loaded into Pydantic v2 models with unknown keys rejected: configuration files in `firesafety.common.config`, scenario files in `firesafety.sim.scenario`. The examples below are the default contents of the files.
 
 ## 1. Environment Variables
-
 | Variable | Default | Used by | Meaning |
 |---|---|---|---|
 | `MQTT_HOST` | `localhost` | all Python services | Broker host. Commands run on the host (tests, bench) use `localhost`; `docker-compose.yml` sets `mosquitto` for containers. |
 | `MQTT_PORT` | `1883` | all Python services | Broker port. |
 | `SIM_SPEED` | `1.0` | simulator | Simulation speed, range [0.05, 20]. Values below 1 dilate time for LLM runs (PLAN §2.4). |
-| `DECISION_ENGINE` | `deterministic` | runtime | `deterministic` or `langgraph` (PLAN §1.2). For now `langgraph` replaces only the zone decider (PLAN §13.1, D39). |
+| `DECISION_ENGINE` | `deterministic` | runtime | `deterministic` or `langgraph` (PLAN §1.2). With `langgraph`, the agent types in `llm.yaml` `agents` use LangGraph deciders; the others stay deterministic (PLAN §13.1, D40). |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | runtime, bench (Stage 2) | LLM server address (PLAN §7.7). |
 | `LLM_MODEL` | value from `llm.yaml` | runtime, bench (Stage 2) | Overrides `model` in `llm.yaml`. |
-| `LLM_PROVIDER` | `ollama` | runtime, bench (Stage 2) | Selects the LLM provider. |
+| `LLM_PROVIDER` | `ollama` | runtime, bench (Stage 2) | `ollama`, or `oracle` for tests: an in-process stand-in that answers with the deterministic decision through the full LangGraph path (D36). |
+| `LLM_AGENTS` | value from `llm.yaml` | runtime, bench (Stage 2) | Comma-separated agent types on the LLM, e.g. `zone` or `zone,factory`; overrides `agents` in `llm.yaml` (D40). |
 | `CONFIG_DIR` | `config` | all Python services | Directory with the YAML files below. |
 | `SCENARIOS_DIR` | `scenarios` | simulator, bench | Directory with scenario files. |
 | `RUNS_DIR` | `runs` | recorder, bench | Output directory for run logs. |
@@ -191,7 +190,6 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
 ```
 
 ### 5.1. Sections
-
 | Section | Format | Semantics |
 |---|---|---|
 | `initial` | `machines: {"<block>.<machine>": {param: value}}`, `zones: {"<block>.zone": {...}}`, `occupancy: {block: n}` | Overrides of the class defaults (§4) at `t = 0`. |
@@ -204,7 +202,6 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
 | `amplitude_jitter_pct` | number, default 0 | Optional per-seed scaling of trajectories. Seeds otherwise change only the noise. |
 
 ### 5.2. Fault Types
-
 | `type` | Params | Effect |
 |---|---|---|
 | `drift` | `rate_per_min` | Adds a linearly growing offset from `t` until `until`; the offset then stays. |
@@ -216,7 +213,6 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
 `drift`, `spikes` and `stuck` are supported on temperature nodes only (scenario validation rejects them elsewhere); `dead` and `link` work on every node. `sim/control` with `action = inject_fault` uses the same structure; `t` is replaced by the current simulation time.
 
 ### 5.3. Expected Items
-
 | `type` | Fields | Matches |
 |---|---|---|
 | `zone_state` | `block?`, `value` | `block/<b>/status.system_state` becomes `value` |
@@ -233,7 +229,8 @@ All items are edge-based: an occurrence is the moment the condition **becomes** 
 LLM client settings (PLAN §7.7). `${VAR}` is replaced with the environment variable.
 
 ```yaml
-provider: ollama
+provider: ollama                      # ollama, or oracle for tests (D36); LLM_PROVIDER overrides
+agents: [machine, zone, factory, fire_support]   # agent types on the LLM; LLM_AGENTS overrides (D40)
 base_url: ${OLLAMA_BASE_URL}          # host default http://localhost:11434
 model: qwen2.5:7b-instruct-q4_K_M     # D35; override with LLM_MODEL for 3B
 temperature: 0.0
