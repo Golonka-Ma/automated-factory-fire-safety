@@ -1,11 +1,11 @@
 """Agent registry and run-scoped rebuild of the runtime (PLAN §2.2, §2.4).
 
-
 All agents of a run subscribe through a `ScopedBus`. When `sim/clock` shows a new `run_id`, the runtime
 drops every subscription of the old agents at once and builds a fresh set from the topology, so no state
 (memory, timers, incidents, verdicts) survives from one run to the next.
 """
 
+import asyncio
 import logging
 from typing import NamedTuple
 
@@ -36,7 +36,7 @@ from firesafety.agents.perception.temperature import TemperatureReaderAgent
 from firesafety.agents.perception.workers import WorkerTrackerAgent
 from firesafety.common import ids
 from firesafety.common.clock import SimClock
-from firesafety.common.config import AppConfig, Settings
+from firesafety.common.config import AppConfig, Settings, load_llm_config
 from firesafety.common.enums import DecisionEngine
 from firesafety.common.mqtt import Bus, Handler, Payload
 
@@ -92,14 +92,16 @@ def build_agents(bus: Bus, clock: SimClock, config: AppConfig, settings: Setting
         agents.append(WorkerTrackerAgent(block_id, bus, clock, config))
     agents.append(DiagnosticAgent(bus, clock, config))
 
-    engine = settings.decision_engine
-    selected = deciders(engine)
+    selected = deciders(settings.decision_engine, config, settings)
+    # Each agent's traces name the engine of its own decider: with DECISION_ENGINE=langgraph, the agent types
+    # missing from `llm.yaml` `agents` stay deterministic (D40).
     for ref in topo.machines():
-        agents.append(MachineAgent(ref, selected.machine, bus, clock, config, engine))
+        agents.append(MachineAgent(ref, selected.machine, bus, clock, config, engine_of(selected.machine)))
     for block_id in topo.blocks:
-        agents.append(ZoneAgent(block_id, selected.zone, bus, clock, config, engine))
-    agents.append(FactoryAgent(selected.factory, bus, clock, config, engine))
-    agents.append(FireSupportAgent(selected.fire_support, bus, clock, config, engine))
+        agents.append(ZoneAgent(block_id, selected.zone, bus, clock, config, engine_of(selected.zone)))
+    agents.append(FactoryAgent(selected.factory, bus, clock, config, engine_of(selected.factory)))
+    fire_support = selected.fire_support
+    agents.append(FireSupportAgent(fire_support, bus, clock, config, engine_of(fire_support)))
     agents.append(SuppressionAgent(bus, clock, config))
     agents.append(EvacuationAgent(bus, clock, config))
     return agents
@@ -112,16 +114,43 @@ class Deciders(NamedTuple):
     fire_support: FireSupportDecider
 
 
-def deciders(engine: DecisionEngine) -> Deciders:
-    """Deciders of the selected engine (PLAN §1.2); deciders are stateless and shared by all instances."""
+DETERMINISTIC_DECIDERS = (
+    DeterministicMachineDecider,
+    DeterministicZoneDecider,
+    DeterministicFactoryDecider,
+    DeterministicFireSupportDecider,
+)
+
+
+def engine_of(decider: object) -> DecisionEngine:
+    """The engine label of a decider (written into the decision traces)."""
+    if isinstance(decider, DETERMINISTIC_DECIDERS):
+        return DecisionEngine.DETERMINISTIC
+    return DecisionEngine.LANGGRAPH
+
+
+def deciders(
+    engine: DecisionEngine, config: AppConfig | None = None, settings: Settings | None = None
+) -> Deciders:
+    """Deciders of the selected engine (PLAN §1.2); deciders are stateless and shared by all instances.
+
+
+    `langgraph`: LangGraph deciders for the agent types listed in `llm.yaml` `agents` (default: all four),
+    deterministic deciders for the others (D40). All LangGraph deciders share one semaphore (PLAN §7.6). It
+    needs `config` and `settings` (for `config/llm.yaml`) and the `llm` extra.
+    """
+    selected = Deciders(*(cls() for cls in DETERMINISTIC_DECIDERS))
     if engine == DecisionEngine.DETERMINISTIC:
-        return Deciders(
-            DeterministicMachineDecider(),
-            DeterministicZoneDecider(),
-            DeterministicFactoryDecider(),
-            DeterministicFireSupportDecider(),
-        )
-    raise NotImplementedError(f"decision engine {engine.value!r} is implemented in phase P9")
+        return selected
+    if config is None or settings is None:
+        raise ValueError("the langgraph engine needs the app configuration and the settings")
+    # Imported here: the LLM stack is an optional extra that Stage 1 runs do not install.
+    from firesafety.agents.decision.llm.deciders import LangGraphDecider
+
+    llm_config = load_llm_config(settings.config_dir)
+    semaphore = asyncio.Semaphore(llm_config.max_concurrency)
+    llm = {a: LangGraphDecider(a, config, llm_config, semaphore=semaphore) for a in llm_config.agents}
+    return selected._replace(**llm)
 
 
 class Runtime:
@@ -142,6 +171,8 @@ class Runtime:
         await self._rebuild(self.clock.run_id)
 
     async def _rebuild(self, run_id: str) -> None:
+        for agent in self.agents:
+            await agent.stop()  # no decision of the previous run may publish into the new one
         self.scoped.clear()
         self.agents = build_agents(self.scoped, self.clock, self.config, self.settings)
         for agent in self.agents:

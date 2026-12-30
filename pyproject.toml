@@ -13,8 +13,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Stage 2 (LangGraph + Ollama); filled in phase P8.
-llm = []
+llm = [
+    "langgraph==1.3.3",
+    "langchain-core==1.9.4",
+    "langchain-ollama==1.2.0",
+]
 
 [dependency-groups]
 dev = [
@@ -42,6 +45,7 @@ select = ["E", "F", "I", "UP", "B"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+pythonpath = ["tests"]
 addopts = "--import-mode=importlib"
 markers = [
     "integration: needs a running MQTT broker",

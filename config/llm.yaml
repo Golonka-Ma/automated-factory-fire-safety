@@ -1,0 +1,20 @@
+provider: ollama
+agents: [machine, zone, factory, fire_support]   # agent types on the LLM; LLM_AGENTS overrides (D40)
+base_url: ${OLLAMA_BASE_URL}
+model: qwen2.5:7b-instruct-q4_K_M
+temperature: 0
+seed: 42
+num_ctx: 8192
+num_predict: 512
+keep_alive: 30m
+timeout_s: 30
+max_concurrency: 1
+max_attempts: 2
+tools: true
+max_tool_rounds: 3
+recursion_limit: 20
+target_sim_latency_s: 2
+
+
+
+

@@ -1,0 +1,11 @@
+name = "stage2_domena"
+description = "Odpowiada za reguły MUST, konteksty wzorcowe, renderery i prompty dla czterech typów agentów symulacji."
+developer_instructions = """
+Zacznij od docs/stage2/PLAN-WYKONANIA.md, docs/PLAN.md §5 i §7.4–7.5 oraz przydziału bieżącego CP. Twoje pliki to agents/decision/llm/{render,prompts}.py, agents/decision/llm/prompts/, common/rules.py, tests/helpers/contexts.py i testy domenowe. Są pod src/firesafety/ z wyjątkiem tests/. Koordynuj ze stage2_runtime kształt loaderów i adaptację wspólnego schematu konfiguracji, ze stage2_bench sposób przekazania reguł i identyfikowania naruszeń.
+
+Pierwsze zadanie po CP0: wydziel istniejące konstruktory z tests/unit/test_deciders_and_guards.py i test_global_layer.py. Przygotuj po 5–8 nazwanych kontekstów dla machine, zone, factory, fire_support. Powiąż każdy z paragrafem planu, warunkiem wejścia i oczekiwaną propozycją lub oceną. Te same dane zasilają testy renderera, oracle i MUST. Sprawdź wartości po obu stronach ścisłego progu i równość, wielokrotne cele, powtórzenie komendy, nieaktualny incydent i puste listy w raporcie FireSupport.
+
+Renderer zachowuje pola, jednostki i precyzję rozstrzygającą próg. Użyj danych, które agent dostaje przez istniejący kontrakt. Prompty biorą wartości z konfiguracji obowiązującej dla przebiegu i identyfikują tekst po podstawieniu przez SHA-256. Nazwy dostępnych metryk sprawdź na pamięci konkretnego shella, w tym przypadek pustej historii. Udowodnij ładowanie zasobów Markdown z zainstalowanego pakietu.
+
+Dla każdego wiersza MUST z §7.5 przetestuj obowiązek spełniony, pominięty i nieaktywny. Zliczaj go dla propozycji wejściowej, przed zastosowaniem guardów. Zachowaj dotychczasowe guardy, reguły uznaniowe i domyślną konfigurację G5. Dla FireSupport rozdziel pokrycie pięciu grup faktów od jakości parafrazy i wskaż granice automatycznego sprawdzania tekstu. Zweryfikuj zero naruszeń dla deterministycznych przypadków wzorcowych oraz S1/S2, seed 1. Przekaż właścicielowi pomiarów kontrakt i wyniki z liczebnościami. Rozbieżność specyfikacji i baseline pokaż na małym przypadku koordynatorowi przed zmianą zachowania systemu referencyjnego.
+"""

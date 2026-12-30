@@ -8,11 +8,13 @@ from typing import Any
 
 import pytest
 
+from firesafety.agents.decision.contracts import DecisionError
 from firesafety.agents.decision.deterministic.zone import DeterministicZoneDecider
 from firesafety.agents.decision.zone import ZoneAgent
 from firesafety.bench import report
+from firesafety.bench.expected import meta_path
 from firesafety.bench.metrics import RunMetrics, percentile, run_metrics
-from firesafety.bench.replay import agreement, replay, summary_markdown, write_replay
+from firesafety.bench.replay import agreement, replay, sampled_traces, summary_markdown, write_replay
 from firesafety.bench.report import aggregate, write_runs_csv
 from firesafety.common import topics
 from firesafety.common.clock import SimClock
@@ -269,3 +271,36 @@ async def test_replay_reports_disagreements(tmp_path: Path) -> None:
     assert "## Disagreements" in text
     csv_path = write_replay(rows, tmp_path, "zone", "deterministic")
     assert csv_path.name == "replay_zone_deterministic.csv" and csv_path.with_suffix(".md").exists()
+
+
+async def test_sampling_per_run_and_agent_after_scenario_filter(tmp_path):
+    a, b = await _zone_traces()
+    logs = []
+    for run_id, scenario in [("A", "S0"), ("B", "S1"), ("C", "S2")]:
+        traces = [
+            dict(a, src="zone.B1", run_id=run_id),
+            dict(a, src="zone.B2", run_id=run_id),
+            dict(a, src="zone.B1", run_id=run_id),
+            dict(b, src="zone.B1", run_id=run_id),
+        ]
+        log = _write_log(tmp_path / f"{run_id}.jsonl", traces)
+        meta_path(log).write_text(json.dumps({"scenario_id": scenario, "run_id": run_id}))
+        logs.append(log)
+    sample = sampled_traces(logs, "zone", scenarios={"S1", "S2"}, changes_only=True, limit=4)
+    assert [(t["run_id"], t["src"]) for t, _, _ in sample] == [
+        ("B", "zone.B1"),
+        ("B", "zone.B2"),
+        ("B", "zone.B1"),
+        ("C", "zone.B1"),
+    ]
+
+
+async def test_replay_counts_errors_separately_from_disagreements(tmp_path):
+    class BrokenDecider:
+        async def decide(self, ctx, view):
+            raise DecisionError("invalid answer")
+
+    log = _write_log(tmp_path / "run.jsonl", await _zone_traces())
+    rows = await replay([log], "zone", BrokenDecider(), limit=1)
+    assert len(rows) == 1 and rows[0].error == "invalid answer" and not rows[0].agree
+    assert "Valid proposals: 0/1" in summary_markdown(rows, "zone", "langgraph")
