@@ -5,13 +5,35 @@ import numpy as np
 import pytest
 
 from firesafety.common.config import load_config
-from firesafety.common.enums import HvacMode
+from firesafety.common.enums import HvacMode, MachineClass
 from firesafety.sim.physics import PhysicalModel
-from firesafety.sim.scenario import Scenario
+from firesafety.sim.scenario import Scenario, load_scenario_by_id
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = load_config(ROOT / "config")
 SZ07 = "B1.SZ-07"
+S5 = load_scenario_by_id("S5", ROOT / "scenarios")
+
+
+def test_s5_indicators_stay_between_notice_and_warning_until_the_breakdown() -> None:
+    """The S5 trap (without jitter): every group at NOTICE by 300 s, none at WARNING before the arc."""
+    scenario = S5.model_copy(update={"amplitude_jitter_pct": 0.0})
+    model = PhysicalModel(scenario, CONFIG.topology, CONFIG.simulator, np.random.default_rng(1))
+    ind = CONFIG.rules.machine_indicators
+    cabinet = CONFIG.rules.machine_classes[MachineClass.CABINET]
+    limits = {"o3": ind.o3, "co": ind.co, "smoke": ind.smoke, "i_leak": ind.i_leak, "t_body": cabinet.t_max}
+    for param, th in limits.items():
+        assert th.warning is not None
+        assert model.numeric(SZ07, param, 300) >= th.notice, param
+        assert max(model.numeric(SZ07, param, t) for t in range(460)) < th.warning, param
+    assert model.value(SZ07, "arc", 459) is False and model.value(SZ07, "arc", 470) is True
+
+
+def test_s5_derating_before_the_breakdown_prevents_the_arc() -> None:
+    model = PhysicalModel(S5, CONFIG.topology, CONFIG.simulator, np.random.default_rng(1))
+    model.derate(SZ07, 70, 300)
+    assert model.value(SZ07, "arc", 470) is False
+    assert model.numeric(SZ07, "o3", 470) < CONFIG.rules.machine_indicators.o3.notice
 
 
 def _model(**fields: object) -> PhysicalModel:

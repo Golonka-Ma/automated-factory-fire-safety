@@ -12,6 +12,7 @@ from firesafety.sim.faults import FaultBook
 from firesafety.sim.physics import PhysicalModel
 from firesafety.sim.plc import MockPlc
 from firesafety.sim.scenario import Scenario
+from firesafety.sim.sensors import SensorModel
 from firesafety.sim.workers import WorkerModel
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +41,21 @@ def test_spikes_and_stuck() -> None:
     stuck = FaultBook([FaultSpec(node=NODE, type=FaultType.STUCK, t=10, until=20, value=20.0)])
     assert stuck.apply_value(NODE, 40.0, 15, rng) == 20.0
     assert stuck.apply_value(NODE, 40.0, 25, rng) == 40.0
+
+
+def test_gas_fault_changes_only_its_quantity() -> None:
+    gas = next(node for node in CONFIG.topology.nodes() if node.node_id == "B1.M1.G1")
+    scenario = Scenario.model_validate({"scenario_id": "T", "name": "t", "duration_s": 100})
+    drift = FaultSpec(node=gas.node_id, type=FaultType.DRIFT, t=0, quantity="co", rate_per_min=6.0)
+    samples = []
+    for book in (FaultBook(), FaultBook([drift])):
+        rng = np.random.default_rng(3)
+        model = PhysicalModel(scenario, CONFIG.topology, CONFIG.simulator, rng)
+        samples.append(SensorModel(CONFIG.simulator, rng).sample(gas, model, book, 30.0))
+    clean, faulty = samples
+    assert faulty["co"] == pytest.approx(clean["co"] + 3.0)
+    assert {q: v for q, v in faulty.items() if q != "co"} == {q: v for q, v in clean.items() if q != "co"}
+    assert FaultBook([drift]).apply_value(gas.node_id, 40.0, 30.0, rng) == 40.0  # no quantity: unaffected
 
 
 def test_dead_and_link_faults() -> None:

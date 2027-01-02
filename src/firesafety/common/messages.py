@@ -46,6 +46,8 @@ class FaultSpec(StrictModel):
     until: float | None = None
     node: str
     type: FaultType
+    # Gas or zone gas quantity (e.g. "co") for drift, spikes and stuck; None on temperature nodes.
+    quantity: str | None = None
     rate_per_min: float | None = None
     low: float | None = None
     high: float | None = None
@@ -71,6 +73,8 @@ class FaultSpec(StrictModel):
             v is None for v in (self.rssi_dbm, self.packet_loss_pct, self.battery_pct)
         ):
             raise ValueError("fault type link needs at least one of rssi_dbm, packet_loss_pct, battery_pct")
+        if self.quantity is not None and self.type in (FaultType.DEAD, FaultType.LINK):
+            raise ValueError(f"fault type {self.type} applies to the whole node and takes no quantity")
         if self.until is not None and self.until < self.t:
             raise ValueError("fault 'until' is before 't'")
         return self

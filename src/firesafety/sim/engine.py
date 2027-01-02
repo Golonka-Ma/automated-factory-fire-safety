@@ -16,13 +16,19 @@ from pydantic import ValidationError
 from firesafety.common import ids, topics
 from firesafety.common import messages as m
 from firesafety.common.config import AppConfig
-from firesafety.common.enums import ClockState, NodeKind, SimAction
+from firesafety.common.enums import ClockState, NodeKind, RequestState, SimAction
 from firesafety.common.envelope import Envelope, make
 from firesafety.common.mqtt import Bus, Payload
 from firesafety.sim.faults import FaultBook
 from firesafety.sim.physics import PhysicalModel
 from firesafety.sim.plc import PLC_PATTERNS, MockPlc
-from firesafety.sim.scenario import Scenario, load_scenario_by_id, target_kind, validate_scenario
+from firesafety.sim.scenario import (
+    OperatorAction,
+    Scenario,
+    load_scenario_by_id,
+    target_kind,
+    validate_scenario,
+)
 from firesafety.sim.sensors import SensorModel
 from firesafety.sim.workers import WorkerModel
 
@@ -43,6 +49,10 @@ def _every(period_s: float, dt: float) -> int:
     return max(1, round(period_s / dt))
 
 
+def _due(action: OperatorAction) -> float:
+    return action.t if action.t is not None else 0.0
+
+
 class _Run:
     """State of one loaded scenario run."""
 
@@ -57,7 +67,10 @@ class _Run:
         self.plc = MockPlc(self.model, config.simulator.plc_delay_s)
         self.workers = WorkerModel(config.topology, scenario.initial.occupancy, config.simulator.workers)
         self.events = sorted(scenario.events, key=lambda e: e.t)
-        self.operator = sorted(scenario.operator, key=lambda o: o.t)
+        self.operator = sorted((o for o in scenario.operator if o.t is not None), key=_due)
+        # Actions timed relative to an A4 request; scheduled when a new request arrives.
+        self.after_request = [o for o in scenario.operator if o.after_request_s is not None]
+        self.requests_seen: set[str] = set()
         self.next_event = 0
         self.next_operator = 0
         self.step = 0
@@ -89,6 +102,7 @@ class Simulator:
         await self.bus.subscribe(topics.SIM_CONTROL, self._on_control)
         await self.bus.subscribe(topics.SIM_READY, self._on_ready)
         await self.bus.subscribe(topics.EMERGENCY_EVACUATION, self._on_evacuation)
+        await self.bus.subscribe(topics.FACTORY_OPERATOR_REQUEST, self._on_request)
         for pattern in PLC_PATTERNS:
             await self.bus.subscribe(pattern, self._on_command)
 
@@ -342,3 +356,22 @@ class Simulator:
         except ValidationError:
             return
         self.run.workers.set_evacuating(report.blocks, self.run.now)
+
+    async def _on_request(self, topic: str, payload: Payload) -> None:
+        """Schedule the operator actions timed relative to a new pending A4 request."""
+        run = self.run
+        if run is None or not self.running or not run.after_request:
+            return
+        try:
+            request = m.OperatorRequest.model_validate(payload)
+        except ValidationError:
+            return
+        if request.state != RequestState.PENDING or request.request_id in run.requests_seen:
+            return
+        run.requests_seen.add(request.request_id)
+        due = [
+            a.model_copy(update={"t": request.sim_time + (a.after_request_s or 0.0), "after_request_s": None})
+            for a in run.after_request
+        ]
+        pending = run.operator[run.next_operator :] + due
+        run.operator[run.next_operator :] = sorted(pending, key=_due)

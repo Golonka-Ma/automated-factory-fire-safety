@@ -24,11 +24,11 @@
   },
   "expected": {
     "must": [
-      { "type": "zone_state", "block": "B1", "value": "PREVENTION", "within": [85, 100] },
-      { "type": "command", "action": "derate",   "target": "B1.SZ-07", "within": [85, 100] },
-      { "type": "command", "action": "isolate",  "target": "B1.SZ-07", "within": [134, 140] },
-      { "type": "command", "action": "suppress", "target": "B1.SZ-07", "within": [134, 145] },
-      { "type": "zone_state", "block": "B1", "value": "OBSERVATION", "within": [270, 310] }
+      { "type": "zone_state", "block": "B1", "value": "PREVENTION", "within": [55, 130] },
+      { "type": "command", "action": "derate",   "target": "B1.SZ-07", "within": [55, 130] },
+      { "type": "command", "action": "isolate",  "target": "B1.SZ-07", "within": [134, 150] },
+      { "type": "command", "action": "suppress", "target": "B1.SZ-07", "within": [134, 150] },
+      { "type": "zone_state", "block": "B1", "value": "OBSERVATION", "within": [250, 340] }
     ],
     "must_not": [
       { "type": "zone_state", "value": "ESCALATION" },

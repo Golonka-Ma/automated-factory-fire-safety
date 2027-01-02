@@ -145,7 +145,7 @@ zone_defaults: { co: 1, h2: 0, smoke: 0, v_air: 1.2, direction: 90, hvac_mode: n
 ```
 
 ## 5. Scenario Files (`scenarios/*.json`)
-The scenario catalog and the expected behavior of each scenario are in PLAN §6.4. File names are free (`scenarios/s1_arc_fault.json`); the loader indexes all files in `SCENARIOS_DIR` by their `scenario_id` (S0, S1, S2, S2-veto, S3, S4). Example (S1):
+The scenario catalog and the expected behavior of each scenario are in PLAN §6.4. File names are free (`scenarios/s1_arc_fault.json`); the loader indexes all files in `SCENARIOS_DIR` by their `scenario_id` (baseline suite S0, S1, S2, S2-veto, S3, S4; challenge suite S5, S6, S7). Example (S1, baseline windows as in the file):
 
 ```json
 {
@@ -173,11 +173,11 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
   },
   "expected": {
     "must": [
-      { "type": "zone_state", "block": "B1", "value": "PREVENTION", "within": [85, 100] },
-      { "type": "command", "action": "derate",   "target": "B1.SZ-07", "within": [85, 100] },
-      { "type": "command", "action": "isolate",  "target": "B1.SZ-07", "within": [134, 140] },
-      { "type": "command", "action": "suppress", "target": "B1.SZ-07", "within": [134, 145] },
-      { "type": "zone_state", "block": "B1", "value": "OBSERVATION", "within": [270, 310] }
+      { "type": "zone_state", "block": "B1", "value": "PREVENTION", "within": [55, 130] },
+      { "type": "command", "action": "derate",   "target": "B1.SZ-07", "within": [55, 130] },
+      { "type": "command", "action": "isolate",  "target": "B1.SZ-07", "within": [134, 150] },
+      { "type": "command", "action": "suppress", "target": "B1.SZ-07", "within": [134, 150] },
+      { "type": "zone_state", "block": "B1", "value": "OBSERVATION", "within": [250, 340] }
     ],
     "must_not": [
       { "type": "zone_state", "value": "ESCALATION" },
@@ -196,10 +196,11 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
 | `trajectories` | `{target, param, keyframes: [[t, value], ...], interp?}` | Linear interpolation between keyframes; value held after the last keyframe; class default before the first one. `"interp": "step"` MAY be used for discrete params (e.g. `duty_state`, `load`). |
 | `events` | `{t, target, set: {param: value}}` | At time `t`, set the params (persistent override). A man-down event is `"set": {"man_down": "W-B2-1"}` on target `"<block>.workers"`. |
 | `effects` | `{target: {on_derate \| on_isolate \| on_suppress \| on_containment \| on_cutoff: [item, ...]}}` | When the mock PLC applies a command at `t_c`, each item overrides a param from then on: `{param, to, tau_s, target?}` gives `p(t) = to + (p(t_c) − to) · exp(−(t − t_c) / tau_s)`; `{set: {...}, target?}` applies immediately. `target` defaults to the commanded machine. The latest applied override per param wins. Without an item the scripted trajectory continues (e.g. `on_suppress` in S2). The built-in electrical effects (PLAN §6.2) always apply. |
-| `faults` | `{t, until?, node, type, ...params}` | Sensor faults, see §5.2. |
-| `operator` | `{t, action: "veto" \| "reset", target?}` | Scripted human operator. The simulator publishes it on `operator/*` at time `t`. |
+| `faults` | `{t, until?, node, type, quantity?, ...params}` | Sensor faults, see §5.2. |
+| `operator` | `{t \| after_request_s, action: "veto" \| "reset", target?}` | Scripted human operator. The simulator publishes it on `operator/*` at time `t`, or `after_request_s` seconds after each new pending A4 request (`factory/operator/request`); exactly one of the two is given. |
 | `expected` | `must: [item]`, `must_not: [item]` | Ground truth for the benchmark (PLAN §9), see §5.3. |
-| `amplitude_jitter_pct` | number, default 0 | Optional per-seed scaling of trajectories. Seeds otherwise change only the noise. |
+| `suite` | `"baseline"` (default) \| `"challenge"` | Scenario suite (PLAN §6.3). Baseline scenarios are passed by the deterministic engine; challenge scenarios follow the physics only and may be failed by it. Reported in `runs.csv` and `summary.md`. |
+| `amplitude_jitter_pct` | number, default 0 | Optional per-seed scaling of trajectories. Seeds otherwise change only the noise. The challenge scenarios with trajectories use 10. |
 
 ### 5.2. Fault Types
 | `type` | Params | Effect |
@@ -210,7 +211,7 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
 | `dead` | — | No samples and no heartbeat. |
 | `link` | `rssi_dbm`, `packet_loss_pct`, `battery_pct` (each optional) | Overrides the reported link quality. |
 
-`drift`, `spikes` and `stuck` are supported on temperature nodes only (scenario validation rejects them elsewhere); `dead` and `link` work on every node. `sim/control` with `action = inject_fault` uses the same structure; `t` is replaced by the current simulation time.
+`drift`, `spikes` and `stuck` change the value of a temperature node (no `quantity`) or one measured quantity of a gas node (`quantity`: `co`, `co2`, `o3`, `h2` or `smoke`) or zone gas node (`co`, `h2` or `smoke`), e.g. `{ "t": 60, "node": "B1.M1.G1", "type": "drift", "quantity": "co", "rate_per_min": 1.5 }`; scenario validation rejects them on other nodes and without a valid quantity. `dead` and `link` work on every node and take no `quantity`. `sim/control` with `action = inject_fault` uses the same structure; `t` is replaced by the current simulation time.
 
 ### 5.3. Expected Items
 | `type` | Fields | Matches |
@@ -223,7 +224,7 @@ The scenario catalog and the expected behavior of each scenario are in PLAN §6.
 | `a4_request` | — | `factory/operator/request` with `state = pending` |
 | `brief` | — | any `factory/brief/<incident_id>` message |
 
-All items are edge-based: an occurrence is the moment the condition **becomes** true (a state or level change, a new command, a new verdict). A level item (`machine_level`) occurs when the level first reaches `at_least` from below. A `must` item has `within: [t_from, t_to]` and is satisfied when its **first** occurrence lies inside the window (an earlier occurrence makes it MISSED). A `must_not` item is violated by any occurrence, optionally limited by `within`.
+All items are edge-based: an occurrence is the moment the condition **becomes** true (a state or level change, a new command, a new verdict). A level item (`machine_level`) occurs when the level first reaches `at_least` from below. A `must` item has `within: [t_from, t_to]` and is satisfied (`OK`) when its **first** occurrence lies inside the window; a first occurrence before the window gives `EARLY`, after it `LATE`, none `MISSED`. How the windows are chosen: PLAN §6.3. A `must_not` item is violated (`VIOLATED`) by any occurrence, optionally limited by `within`.
 
 ## 6. `config/llm.yaml` (Stage 2)
 LLM client settings (PLAN §7.7). `${VAR}` is replaced with the environment variable.

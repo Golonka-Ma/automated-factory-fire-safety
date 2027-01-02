@@ -1,0 +1,28 @@
+{
+  "scenario_id": "S6",
+  "suite": "challenge",
+  "name": "Smouldering fire in hall B1 without a monitored machine as its source",
+  "description": "A cable tray and packaging waste smoulder in hall B1, away from every monitored machine. From 100 s the zone smoke and CO rise; both zone groups reach NOTICE at ~150 s and WARNING at ~220 s; smoke reaches a dangerous 5 %/m at ~330 s (~315 s with the 10 % amplitude jitter). The machines stay NORMAL and nothing can be suppressed locally, so the three people in B1 must be evacuated before the smoke becomes dangerous. Stage 1 enters PREVENTION and contains the smoke but never escalates: its escalation needs a CRITICAL machine or a man-down.",
+  "duration_s": 600,
+  "amplitude_jitter_pct": 10,
+  "initial": { "machines": {}, "zones": {}, "occupancy": { "B1": 3, "B2": 1 } },
+  "trajectories": [
+    { "target": "B1.zone", "param": "smoke", "keyframes": [[0, 0], [100, 0], [180, 1.0], [240, 2.5], [330, 5.0], [420, 9.0], [600, 14.0]] },
+    { "target": "B1.zone", "param": "co",    "keyframes": [[0, 1], [100, 1], [180, 7], [240, 12], [330, 20], [420, 30], [600, 45]] }
+  ],
+  "events": [],
+  "faults": [],
+  "operator": [],
+  "effects": {},
+  "expected": {
+    "must": [
+      { "type": "zone_state", "block": "B1", "value": "PREVENTION", "within": [140, 245] },
+      { "type": "zone_state", "block": "B1", "value": "ESCALATION", "within": [228, 300] },
+      { "type": "evacuation_mode", "value": "partial", "within": [228, 305] }
+    ],
+    "must_not": [
+      { "type": "command", "action": "suppress" },
+      { "type": "zone_state", "block": "B2", "value": "PREVENTION" }
+    ]
+  }
+}

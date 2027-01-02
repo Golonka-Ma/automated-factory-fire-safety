@@ -6,9 +6,16 @@ import pytest
 
 from firesafety.common import topics
 from firesafety.common.config import load_config
-from firesafety.common.enums import AuthorityLevel, ClockState, FaultType, ReadyComponent, SimAction
+from firesafety.common.enums import (
+    AuthorityLevel,
+    ClockState,
+    FaultType,
+    ReadyComponent,
+    RequestState,
+    SimAction,
+)
 from firesafety.common.envelope import make
-from firesafety.common.messages import Command, FaultSpec, SimControl, SimReady
+from firesafety.common.messages import Command, FaultSpec, OperatorRequest, SimControl, SimReady
 from firesafety.common.mqtt import FakeBus
 from firesafety.sim.engine import Simulator
 
@@ -94,6 +101,38 @@ async def test_lifecycle_events_operator_and_dead_node(tmp_path: Path) -> None:
     assert bus.messages(topics.health_heartbeat("B1.SZ-07.T2")) == []
     energy = [p for _, p in bus.messages(topics.raw_node("B1", "B1.SZ-07.E1"))]
     assert energy[0]["arc"] is False and energy[-1]["arc"] is True
+
+
+async def test_operator_reacts_to_the_a4_request(tmp_path: Path) -> None:
+    scenario = {
+        "scenario_id": "T",
+        "name": "veto",
+        "duration_s": 10,
+        "operator": [{"after_request_s": 2, "action": "veto"}],
+    }
+    (tmp_path / "t.json").write_text(json.dumps(scenario), encoding="utf-8")
+    bus, sim = await _simulator(tmp_path)
+    sim.load("T", run_id="R1")
+    await sim.start()
+    for _ in range(6):  # t = 3.0
+        await sim.step()
+    request = make(
+        OperatorRequest,
+        src="factory",
+        sim_time=3.0,
+        run_id="R1",
+        request_id="A4-1",
+        reason="test",
+        deadline_sim_time=33.0,
+        state=RequestState.PENDING,
+    )
+    await bus.publish(topics.FACTORY_OPERATOR_REQUEST, request)
+    await bus.publish(topics.FACTORY_OPERATOR_REQUEST, request)  # republished: scheduled once
+    while sim.running:
+        await sim.step()
+    truth = [p["sim_time"] for _, p in bus.messages(topics.SIM_TRUTH) if p["event"] == "operator"]
+    assert truth == [5.0]
+    assert len(bus.messages(topics.OPERATOR_VETO)) == 1
 
 
 async def test_wait_ready() -> None:

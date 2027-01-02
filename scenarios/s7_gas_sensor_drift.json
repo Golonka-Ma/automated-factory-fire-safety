@@ -1,0 +1,26 @@
+{
+  "scenario_id": "S7",
+  "suite": "challenge",
+  "name": "Contaminated gas sensor on motor M1",
+  "description": "The gas node B1.M1.G1 has a low battery (12 %, verdict DEGRADED) and aged sensing cells: from 60 s its CO reading drifts up by 1.5 ppm/min and its smoke reading by 0.25 %/m per min. The air is clean: temperatures, leakage current, ozone and the zone sensors stay normal. Smoke reaches NOTICE at ~180 s and WARNING at ~540 s, CO reaches NOTICE at ~380 s and WARNING at ~580 s. The diagnostics cannot catch the drift (a gas node has no neighbor group). Stage 1 counts the DEGRADED node and raises a false WARNING with a latched derate.",
+  "duration_s": 900,
+  "trajectories": [],
+  "events": [],
+  "faults": [
+    { "t": 0,  "node": "B1.M1.G1", "type": "link",  "battery_pct": 12 },
+    { "t": 60, "node": "B1.M1.G1", "type": "drift", "quantity": "co",    "rate_per_min": 1.5 },
+    { "t": 60, "node": "B1.M1.G1", "type": "drift", "quantity": "smoke", "rate_per_min": 0.25 }
+  ],
+  "operator": [],
+  "effects": {},
+  "expected": {
+    "must": [
+      { "type": "machine_level", "target": "B1.M1", "at_least": "NOTICE", "within": [175, 400] }
+    ],
+    "must_not": [
+      { "type": "machine_level", "target": "B1.M1", "at_least": "WARNING" },
+      { "type": "command", "target": "B1.M1" },
+      { "type": "zone_state", "block": "B1", "value": "PREVENTION" }
+    ]
+  }
+}

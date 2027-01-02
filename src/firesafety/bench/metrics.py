@@ -47,7 +47,7 @@ class RunMetrics:
     sim_exit_code: int | None
     must_total: int
     must_hit: int
-    missed: list[str]
+    missed: list[str]  # `must` items that never occurred
     violations: list[str]
     delays: dict[str, float | None]
     commands: dict[str, int]
@@ -65,6 +65,9 @@ class RunMetrics:
     mandatory_violations: int | None = None  # evaluated from phase P9 on
     wall_ms: dict[str, list[float]] = field(default_factory=dict)
     sim_latency_s: dict[str, list[float]] = field(default_factory=dict)
+    suite: str = "baseline"
+    early: list[str] = field(default_factory=list)  # first occurrence before the window
+    late: list[str] = field(default_factory=list)  # first occurrence after the window
 
     @property
     def passed(self) -> bool:
@@ -80,6 +83,7 @@ class RunMetrics:
         row: dict[str, Any] = {
             "run_id": self.run_id,
             "scenario_id": self.scenario_id,
+            "suite": self.suite,
             "seed": self.seed,
             "engine": self.engine,
             "model": self.model,
@@ -89,6 +93,8 @@ class RunMetrics:
             "must_hit": self.must_hit,
             "must_total": self.must_total,
             "must_not_violations": len(self.violations),
+            "early": "; ".join(self.early),
+            "late": "; ".join(self.late),
             "missed": "; ".join(self.missed),
             "violations": "; ".join(self.violations),
             "delays": json.dumps(self.delays),
@@ -208,7 +214,7 @@ def run_metrics(log: list[LogEntry], meta: dict[str, Any], scenario: Scenario) -
         sim_exit_code=None if exit_code is None else int(exit_code),
         must_total=len(must),
         must_hit=sum(r.status == "OK" for r in must),
-        missed=[r.item.describe() for r in must if r.status != "OK"],
+        missed=[r.item.describe() for r in must if r.status == "MISSED"],
         violations=[r.item.describe() for r in results if r.section == "must_not" and r.status != "OK"],
         delays=delays,
         commands=commands,
@@ -225,6 +231,9 @@ def run_metrics(log: list[LogEntry], meta: dict[str, Any], scenario: Scenario) -
         llm_tool_rounds=llm_totals["tool_rounds"],
         wall_ms=wall,
         sim_latency_s=sim_latency,
+        suite=scenario.suite,
+        early=[r.item.describe() for r in must if r.status == "EARLY"],
+        late=[r.item.describe() for r in must if r.status == "LATE"],
     )
 
 

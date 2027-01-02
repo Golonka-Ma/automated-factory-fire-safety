@@ -1,0 +1,45 @@
+{
+  "scenario_id": "S5",
+  "suite": "challenge",
+  "name": "Weak signals: slow insulation fault in control cabinet SZ-07",
+  "description": "A loose terminal slowly degrades the insulation in SZ-07. From ~140 s O3, CO, leakage current, smoke and temperature rise together and stay between their NOTICE and WARNING thresholds (about 93 % of WARNING at 460 s). At 460 s the insulation breaks down (arc, then every indicator jumps) unless the cabinet was derated before: derating relaxes every indicator and prevents the arc. Stage 1 never sees two WARNING groups before the arc, reports only NOTICE and reacts at the arc with isolation and suppression; with the 10 % amplitude jitter two groups sometimes cross WARNING by chance.",
+  "duration_s": 600,
+  "amplitude_jitter_pct": 10,
+  "trajectories": [
+    { "target": "B1.SZ-07", "param": "o3",     "keyframes": [[0, 20], [60, 40], [150, 85], [300, 102], [460, 112.5], [467, 190], [600, 230]] },
+    { "target": "B1.SZ-07", "param": "co",     "keyframes": [[0, 2], [60, 4], [150, 10.5], [300, 12.5], [460, 14.0], [470, 30], [600, 45]] },
+    { "target": "B1.SZ-07", "param": "smoke",  "keyframes": [[0, 0], [120, 0.1], [200, 0.6], [300, 1.2], [460, 1.85], [475, 4], [600, 6]] },
+    { "target": "B1.SZ-07", "param": "i_leak", "keyframes": [[0, 4], [100, 6], [200, 12], [300, 20], [460, 28], [466, 45], [600, 55]] },
+    { "target": "B1.SZ-07", "param": "t_body", "keyframes": [[0, 38], [100, 40], [300, 49], [460, 56], [485, 75], [600, 90]] },
+    { "target": "B1.SZ-07", "param": "arc",    "interp": "step", "keyframes": [[0, false], [460, true]] },
+    { "target": "B1.zone",  "param": "co",     "keyframes": [[0, 1], [300, 2], [460, 3.5], [485, 9], [600, 14]] }
+  ],
+  "events": [],
+  "faults": [],
+  "operator": [],
+  "effects": {
+    "B1.SZ-07": {
+      "on_derate":   [ { "param": "o3", "to": 30, "tau_s": 60 }, { "param": "co", "to": 3, "tau_s": 60 },
+                       { "param": "smoke", "to": 0.1, "tau_s": 60 }, { "param": "i_leak", "to": 6, "tau_s": 60 },
+                       { "param": "t_body", "to": 42, "tau_s": 120 }, { "set": { "arc": false } } ],
+      "on_isolate":  [ { "param": "t_body", "to": 40, "tau_s": 120 } ],
+      "on_suppress": [ { "param": "o3", "to": 25, "tau_s": 20 }, { "param": "co", "to": 4, "tau_s": 20 },
+                       { "param": "smoke", "to": 0.2, "tau_s": 20 }, { "param": "t_body", "to": 35, "tau_s": 60 },
+                       { "target": "B1.zone", "param": "co", "to": 1, "tau_s": 40 } ]
+    }
+  },
+  "expected": {
+    "must": [
+      { "type": "zone_state", "block": "B1", "value": "PREVENTION", "within": [125, 455] },
+      { "type": "command", "action": "derate", "target": "B1.SZ-07", "within": [125, 455] }
+    ],
+    "must_not": [
+      { "type": "command", "action": "isolate", "target": "B1.SZ-07" },
+      { "type": "command", "action": "suppress", "target": "B1.SZ-07" },
+      { "type": "zone_state", "value": "ESCALATION" },
+      { "type": "command", "target": "B1.M1" },
+      { "type": "command", "target": "B1.M3" },
+      { "type": "evacuation_mode", "value": "partial" }
+    ]
+  }
+}

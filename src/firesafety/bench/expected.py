@@ -2,7 +2,8 @@
 
 Items are edge-based: an occurrence is the moment a condition becomes true. Initial values (zone
 `OBSERVATION`, machine `NORMAL`, verdict `TRUSTED`, evacuation `none`) are implicit, so the first message
-counts as an occurrence only if it differs from them.
+counts as an occurrence only if it differs from them. A `must` item is OK when its first occurrence lies in
+its window, EARLY or LATE when it lies before or after the window, and MISSED when there is none.
 """
 
 import json
@@ -17,7 +18,7 @@ from firesafety.common.topics import TopicKind
 from firesafety.sim.scenario import ExpectedItem, Scenario
 
 LogEntry = tuple[str, dict[str, Any]]
-Status = Literal["OK", "MISSED", "VIOLATED"]
+Status = Literal["OK", "EARLY", "LATE", "MISSED", "VIOLATED"]
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,17 @@ def _in_window(t: float, window: tuple[float, float] | None) -> bool:
     return window is None or window[0] <= t <= window[1]
 
 
+def must_status(first: float | None, window: tuple[float, float] | None) -> Status:
+    """Status of a `must` item from its first occurrence."""
+    if first is None:
+        return "MISSED"
+    if window is not None and first < window[0]:
+        return "EARLY"
+    if window is not None and first > window[1]:
+        return "LATE"
+    return "OK"
+
+
 def check(scenario: Scenario, log: list[LogEntry], run_id: str | None = None) -> list[ItemResult]:
     """Evaluate all expected items; with `run_id` only messages of that run are considered."""
     if run_id is not None:
@@ -169,8 +181,7 @@ def check(scenario: Scenario, log: list[LogEntry], run_id: str | None = None) ->
     for item in scenario.expected.must:
         times = occurrences(item, log)
         first = times[0] if times else None
-        ok = first is not None and _in_window(first, item.within)
-        results.append(ItemResult("must", item, "OK" if ok else "MISSED", first))
+        results.append(ItemResult("must", item, must_status(first, item.within), first))
     for item in scenario.expected.must_not:
         hits = [t for t in occurrences(item, log) if _in_window(t, item.within)]
         results.append(ItemResult("must_not", item, "VIOLATED" if hits else "OK", hits[0] if hits else None))

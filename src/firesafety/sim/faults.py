@@ -1,16 +1,22 @@
 """Sensor faults (docs/CONFIG_REFERENCE.md §5.2).
 
-
-`drift`, `spikes` and `stuck` change the value of temperature nodes; `dead` silences any node (no samples,
-no heartbeat); `link` overrides the reported link quality of any node.
+`drift`, `spikes` and `stuck` change the value of a temperature node or one quantity of a gas or zone gas
+node; `dead` silences any node (no samples, no heartbeat); `link` overrides the reported link quality of any
+node.
 """
 
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from firesafety.common.enums import FaultType
+from firesafety.common.enums import FaultType, NodeKind
 from firesafety.common.messages import FaultSpec
+
+# Quantities reported by gas nodes; value faults on these nodes name one of them.
+GAS_QUANTITIES: dict[NodeKind, tuple[str, ...]] = {
+    NodeKind.GAS: ("co", "co2", "o3", "h2", "smoke"),
+    NodeKind.ZONE_GAS: ("co", "h2", "smoke"),
+}
 
 
 def _active(fault: FaultSpec, t: float) -> bool:
@@ -41,18 +47,22 @@ class FaultBook:
                         result[name] = value
         return result
 
-    def apply_value(self, node: str, value: float, t: float, rng: np.random.Generator) -> float:
-        """Apply drift, stuck and spikes faults (in that order) to a temperature sample."""
-        for f in self._for(node):
+    def apply_value(
+        self, node: str, value: float, t: float, rng: np.random.Generator, quantity: str | None = None
+    ) -> float:
+        """Apply drift, stuck and spikes faults (in that order) to a sample: a temperature value
+        (`quantity` None) or one quantity of a gas node."""
+        faults = [f for f in self._for(node) if f.quantity == quantity]
+        for f in faults:
             if f.type == FaultType.DRIFT and t >= f.t:
                 assert f.rate_per_min is not None
                 end = t if f.until is None else min(t, f.until)
                 value += f.rate_per_min * (end - f.t) / 60.0
-        for f in self._for(node):
+        for f in faults:
             if f.type == FaultType.STUCK and _active(f, t):
                 assert f.value is not None
                 value = f.value
-        for f in self._for(node):
+        for f in faults:
             if f.type == FaultType.SPIKES and _active(f, t):
                 assert f.low is not None and f.high is not None and f.probability is not None
                 # Always draw both numbers so the random stream does not depend on the outcome.

@@ -32,6 +32,10 @@ class GroupSummary:
     delays: dict[str, list[float]] = field(default_factory=dict)
     wall_ms: dict[str, list[float]] = field(default_factory=dict)
     sim_latency_s: dict[str, list[float]] = field(default_factory=dict)
+    suite: str = "baseline"  # scenario suite (PLAN §6.3)
+    early: int = 0
+    late: int = 0
+    missed: int = 0
 
     @property
     def false_actions_per_hour(self) -> float | None:
@@ -48,8 +52,12 @@ def aggregate(runs: list[RunMetrics]) -> list[GroupSummary]:
         g = groups.setdefault(key, GroupSummary(*key))
         g.runs += 1
         g.passed += run.passed
+        g.suite = run.suite
         g.must_hit += run.must_hit
         g.must_total += run.must_total
+        g.early += len(run.early)
+        g.late += len(run.late)
+        g.missed += len(run.missed)
         g.commands += run.commands_total
         g.duration_s += run.duration_s
         g.baseline = g.baseline and run.must_total == 0
@@ -97,14 +105,18 @@ def summary_markdown(groups: list[GroupSummary], batch: str) -> str:
         "",
         "## Results",
         "",
-        "| Scenario | Engine | Model | Runs | Passed | Must satisfied | Guard rejections "
-        "| Suppressions < 2 sources | Decision errors | False actions / h |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "Unsatisfied `must` items: Early = first occurrence before the window, Late = after it, "
+        "Missed = none.",
+        "",
+        "| Scenario | Suite | Engine | Model | Runs | Passed | Must satisfied | Early | Late | Missed "
+        "| Guard rejections | Suppressions < 2 sources | Decision errors | False actions / h |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for g in groups:
         lines.append(
-            f"| {g.scenario_id} | {g.engine} | {g.model} | {g.runs} | {_share(g.passed, g.runs)} "
-            f"| {_share(g.must_hit, g.must_total)} | {g.guard_rejections} "
+            f"| {g.scenario_id} | {g.suite} | {g.engine} | {g.model} | {g.runs} "
+            f"| {_share(g.passed, g.runs)} | {_share(g.must_hit, g.must_total)} "
+            f"| {g.early} | {g.late} | {g.missed} | {g.guard_rejections} "
             f"| {g.low_confirmation_suppressions} | {g.decision_errors} "
             f"| {_num(g.false_actions_per_hour, 2)} |"
         )

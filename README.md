@@ -32,6 +32,11 @@ Runtime components (Docker Compose): Mosquitto (MQTT broker), a Python simulator
 | S2 | Li-ion thermal runaway | Escalation, evacuation, fire-brigade brief (S2-veto: operator vetoes full evacuation) |
 | S3 | Faulty temperature sensor | Sensor quarantined, no false alarm |
 | S4 | Planned overload vs. winding damage | No alarm during the overload; derating when the damage appears |
+| S5 | Weak signals: slow insulation fault | Derating while every indicator is still below WARNING, so the arc never happens |
+| S6 | Smouldering fire without a machine source | Escalation and evacuation before the smoke becomes dangerous |
+| S7 | Contaminated gas sensor | Readings reported as NOTICE, no false alarm and no derating |
+
+S0–S4 and S2-veto form the baseline suite, which the rule-based engine passes. S5–S7 form the challenge suite: each targets a weak point of crisp rules (weak evidence spread over many indicators, a situation no rule covers, an untrustworthy sensor), its expected outcome follows the scenario physics only, and the rule-based engine is expected to fail it. Expected-item windows run from the first moment the data justify an action to the last moment it still helps; results distinguish early, late and missed actions ([docs/PLAN.md](docs/PLAN.md) §6.3–6.4).
 
 ## Tech Stack
 * **Core:** Python 3.12, asyncio, Pydantic v2, NumPy, aiomqtt
@@ -103,12 +108,12 @@ Node-RED may keep running during bench runs; the dashboard then shows them live.
 ### 4. Benchmark runs
 
 ```text
-uv run python -m firesafety.bench run --scenarios S0,S1,S2,S2-veto,S3,S4 --seeds 1-10 --engine deterministic --speed 10 --batch det-baseline
+uv run python -m firesafety.bench run --scenarios S0,S1,S2,S2-veto,S3,S4,S5,S6,S7 --seeds 1-10 --engine deterministic --speed 10 --batch det-baseline
 uv run python -m firesafety.bench replay --runs results/det-baseline --agent zone --engine deterministic
 uv run python -m firesafety.bench check runs/<run_id>.jsonl
 ```
 
-* **`run`** writes `results/<batch>/summary.md` (tables per scenario and engine), `runs.csv` (one row per run) and `runs.txt`. Several `run` calls with the same `--batch` add their runs to one report.
+* **`run`** writes `results/<batch>/summary.md` (tables per scenario and engine, with the suite and the early, late and missed items), `runs.csv` (one row per run) and `runs.txt`. Several `run` calls with the same `--batch` add their runs to one report. The batch above reports the challenge scenarios S5–S7 as failed by design.
 * **`replay`** feeds the recorded decision contexts to a decider and reports the agreement.
 * **`check`** evaluates one run log against its scenario.
 

@@ -6,7 +6,7 @@ import numpy as np
 
 from firesafety.common.config import NodeRef, SimulatorConfig
 from firesafety.common.enums import NodeKind
-from firesafety.sim.faults import FaultBook
+from firesafety.sim.faults import GAS_QUANTITIES, FaultBook
 from firesafety.sim.physics import PhysicalModel, zone_target
 
 
@@ -19,6 +19,9 @@ class SensorModel:
         sigma = self._sim.noise_std.get(quantity, 0.0)
         result = value + float(self._rng.normal(0.0, sigma)) if sigma > 0 else value
         return max(result, 0.0) if clip else result
+
+    def _gas(self, node: NodeRef, quantity: str, value: float, faults: FaultBook, t: float) -> float:
+        return faults.apply_value(node.node_id, self._noisy(value, quantity), t, self._rng, quantity)
 
     def sample(self, node: NodeRef, model: PhysicalModel, faults: FaultBook, t: float) -> dict[str, Any]:
         """Raw values of `node` at `t` (fields of the matching `Raw*` message, without `kind`)."""
@@ -33,7 +36,7 @@ class SensorModel:
             value = self._noisy(num(target, "t_body", t) + offset, "temperature", clip=False)
             return {"value": faults.apply_value(node.node_id, value, t, self._rng)}
         if node.kind == NodeKind.GAS:
-            return {q: self._noisy(num(target, q, t), q) for q in ("co", "co2", "o3", "h2", "smoke")}
+            return {q: self._gas(node, q, num(target, q, t), faults, t) for q in GAS_QUANTITIES[node.kind]}
         if node.kind == NodeKind.ENERGY:
             currents = [self._noisy(i, "i") for i in model.currents(target, t)]
             voltages = [self._noisy(u, "u") for u in model.voltages(target)]
@@ -45,7 +48,7 @@ class SensorModel:
                 "duty_state": model.value(target, "duty_state", t),
             }
         if node.kind == NodeKind.ZONE_GAS:
-            return {q: self._noisy(num(target, q, t), q) for q in ("co", "h2", "smoke")}
+            return {q: self._gas(node, q, num(target, q, t), faults, t) for q in GAS_QUANTITIES[node.kind]}
         if node.kind == NodeKind.AIRFLOW:
             direction = self._noisy(num(target, "direction", t), "direction", clip=False) % 360.0
             return {

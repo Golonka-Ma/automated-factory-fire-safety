@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from firesafety.bench.expected import check, occurrences, passed, read_log
+from firesafety.bench.expected import check, must_status, occurrences, passed, read_log
 from firesafety.bench.runner import meta_path, parse_seeds
 from firesafety.common import topics
 from firesafety.sim.scenario import ExpectedItem, Scenario
@@ -72,11 +72,27 @@ def _scenario(must: list[dict[str, Any]], must_not: list[dict[str, Any]]) -> Sce
     )
 
 
+@pytest.mark.parametrize(
+    ("first", "window", "status"),
+    [
+        (None, (10.0, 20.0), "MISSED"),
+        (9.9, (10.0, 20.0), "EARLY"),
+        (10.0, (10.0, 20.0), "OK"),
+        (20.0, (10.0, 20.0), "OK"),
+        (20.1, (10.0, 20.0), "LATE"),
+        (5.0, None, "OK"),
+    ],
+)
+def test_must_status(first: float | None, window: tuple[float, float] | None, status: str) -> None:
+    assert must_status(first, window) == status
+
+
 def test_check_statuses() -> None:
     scenario = _scenario(
         must=[
             {"type": "zone_state", "block": "B1", "value": "PREVENTION", "within": [85, 100]},
             {"type": "command", "action": "isolate", "within": [100, 120]},  # first occurrence too late
+            {"type": "command", "action": "derate", "within": [95, 120]},  # first occurrence too early
             {"type": "command", "action": "suppress", "within": [100, 200]},  # never happens
         ],
         must_not=[
@@ -88,14 +104,15 @@ def test_check_statuses() -> None:
     results = check(scenario, LOG, run_id=RUN)
     assert [(r.section, r.status, r.time) for r in results] == [
         ("must", "OK", 90),
-        ("must", "MISSED", 135),
+        ("must", "LATE", 135),
+        ("must", "EARLY", 90),
         ("must", "MISSED", None),
         ("must_not", "OK", None),
         ("must_not", "OK", None),
         ("must_not", "VIOLATED", 90),
     ]
     assert not passed(results)
-    assert "MISSED" in results[1].format()
+    assert "LATE" in results[1].format()
 
 
 def test_check_without_run_filter_sees_other_runs() -> None:

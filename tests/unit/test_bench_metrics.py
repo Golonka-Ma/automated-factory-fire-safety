@@ -120,7 +120,8 @@ def test_percentile_interpolates_like_numpy() -> None:
 def test_run_metrics_on_a_synthetic_log() -> None:
     m = run_metrics(LOG, META, SCENARIO)
     assert (m.must_hit, m.must_total, m.passed) == (2, 3, False)
-    assert m.missed == ["command target=B1.SZ-07 action=isolate within [130, 140]"]
+    assert (m.early, m.missed) == ([], [])
+    assert m.late == ["command target=B1.SZ-07 action=isolate within [130, 140]"]
     assert m.violations == ["zone_state value=ESCALATION"]
     assert list(m.delays.values()) == [5.0, 5.0, 20.0]  # the isolate came 20 s after its window opened
     assert m.commands == {"derate": 1, "hvac_mode": 1, "isolate": 1, "suppress": 1}
@@ -130,6 +131,7 @@ def test_run_metrics_on_a_synthetic_log() -> None:
     assert (m.llm_retries, m.llm_input_tokens, m.llm_output_tokens, m.llm_tool_rounds) == (2, 100, 20, 1)
     assert m.wall_ms == {"machine": [1.0, 3.0], "zone": [2.0, 4.0], "factory": [5.0]}
     row = m.row()
+    assert (row["suite"], row["late"], row["missed"]) == ("baseline", m.late[0], "")
     assert (row["machine_decisions"], row["machine_wall_p50_ms"], row["machine_wall_p95_ms"]) == (2, 2.0, 2.9)
     assert row["machine_sim_latency_mean_s"] == 0.25
     assert row["fire_support_decisions"] == 0 and row["fire_support_wall_p50_ms"] is None
@@ -199,8 +201,8 @@ def test_report_aggregates() -> None:
     assert llm.runs == 1
 
     text = report.summary_markdown(groups, "b1")
-    assert "| S1 | deterministic | - | 2 | 50 % (1/2) | 90 % (9/10) |" in text
-    assert "| S0 | deterministic | - | 2 | 100 % (2/2) | - |" in text
+    assert "| S1 | baseline | deterministic | - | 2 | 50 % (1/2) | 90 % (9/10) | 0 | 0 | 1 |" in text
+    assert "| S0 | baseline | deterministic | - | 2 | 100 % (2/2) | - | 0 | 0 | 0 |" in text
     assert "| S1 | deterministic | - | isolate | 2/2 | 2.0 | 1.4 |" in text
     assert "| S1 | deterministic | - | machine | 3 | 2.00 | 2.90 | 0.00 |" in text
 

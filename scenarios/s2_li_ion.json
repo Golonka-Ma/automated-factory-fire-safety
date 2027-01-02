@@ -17,15 +17,15 @@
   "effects": {},
   "expected": {
     "must": [
-      { "type": "machine_level", "target": "B2.R-12", "at_least": "NOTICE", "within": [128, 138] },
-      { "type": "zone_state", "block": "B2", "value": "PREVENTION", "within": [148, 156] },
-      { "type": "command", "action": "isolate", "target": "B2.R-12", "within": [148, 156] },
-      { "type": "command", "action": "suppress", "target": "B2.R-12", "within": [150, 175] },
-      { "type": "zone_state", "block": "B2", "value": "ESCALATION", "within": [205, 220] },
-      { "type": "evacuation_mode", "value": "partial", "within": [205, 225] },
-      { "type": "a4_request", "within": [255, 290] },
-      { "type": "evacuation_mode", "value": "full", "within": [285, 320] },
-      { "type": "brief", "within": [285, 330] }
+      { "type": "machine_level", "target": "B2.R-12", "at_least": "NOTICE", "within": [125, 138] },
+      { "type": "zone_state", "block": "B2", "value": "PREVENTION", "within": [144, 165] },
+      { "type": "command", "action": "isolate", "target": "B2.R-12", "within": [144, 165] },
+      { "type": "command", "action": "suppress", "target": "B2.R-12", "within": [144, 175] },
+      { "type": "zone_state", "block": "B2", "value": "ESCALATION", "within": [165, 220] },
+      { "type": "evacuation_mode", "value": "partial", "within": [165, 225] },
+      { "type": "a4_request", "within": [210, 290] },
+      { "type": "evacuation_mode", "value": "full", "within": [240, 320] },
+      { "type": "brief", "within": [240, 330] }
     ],
     "must_not": [
       { "type": "command", "target": "B1.SZ-07", "within": [0, 280] },

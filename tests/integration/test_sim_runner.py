@@ -1,6 +1,5 @@
 """Simulator, recorder and bench against a real broker (`docker compose up -d mosquitto`).
 
-
 Skipped when the broker is not reachable.
 """
 

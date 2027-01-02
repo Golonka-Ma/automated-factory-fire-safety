@@ -10,6 +10,7 @@ from firesafety.common.config import Topology
 from firesafety.common.enums import FaultType, NodeKind, RiskLevel
 from firesafety.common.envelope import StrictModel
 from firesafety.common.messages import FaultSpec
+from firesafety.sim.faults import GAS_QUANTITIES
 
 MACHINE_PARAMS = frozenset(
     {"t_body", "load", "phase_imbalance_pct", "i_leak", "arc", "duty_state", "co", "co2", "o3", "h2", "smoke"}
@@ -76,9 +77,18 @@ class TargetEffects(StrictModel):
 
 
 class OperatorAction(StrictModel):
-    t: float
+    """At a fixed time `t`, or `after_request_s` after each new A4 request (a reaction to the request)."""
+
+    t: float | None = None
+    after_request_s: float | None = Field(default=None, ge=0)
     action: Literal["veto", "reset"]
     target: str | None = None
+
+    @model_validator(mode="after")
+    def _one_trigger(self) -> Self:
+        if (self.t is None) == (self.after_request_s is None):
+            raise ValueError("operator action needs exactly one of 't' and 'after_request_s'")
+        return self
 
 
 ExpectedType = Literal[
@@ -143,6 +153,9 @@ class Scenario(StrictModel):
     scenario_id: str
     name: str
     description: str = ""
+    # `baseline`: the deterministic engine passes every item; `challenge`: the ground truth follows the
+    # scenario physics only and the deterministic engine may fail (PLAN §6.3).
+    suite: Literal["baseline", "challenge"] = "baseline"
     duration_s: float = Field(gt=0)
     initial: Initial = Field(default_factory=Initial)
     trajectories: list[Trajectory] = Field(default_factory=list)
@@ -217,8 +230,15 @@ def validate_scenario(scenario: Scenario, topology: Topology) -> None:
         kind = node_kinds.get(fault.node)
         if kind is None:
             problems.append(f"fault: unknown node {fault.node!r}")
-        elif fault.type in VALUE_FAULTS and kind != NodeKind.TEMPERATURE:
-            problems.append(f"fault: {fault.type} is supported on temperature nodes only ({fault.node})")
+        elif fault.type in VALUE_FAULTS:
+            quantities = GAS_QUANTITIES.get(kind)
+            if kind == NodeKind.TEMPERATURE and fault.quantity is not None:
+                problems.append(f"fault: temperature node {fault.node} takes no quantity")
+            elif quantities is not None and fault.quantity not in quantities:
+                names = ", ".join(quantities)
+                problems.append(f"fault: {fault.type} on {fault.node} needs a quantity out of {names}")
+            elif kind != NodeKind.TEMPERATURE and quantities is None:
+                problems.append(f"fault: {fault.type} is not supported on {kind} nodes ({fault.node})")
     for section, items in (("must", scenario.expected.must), ("must_not", scenario.expected.must_not)):
         for item in items:
             if item.within is not None and item.within[0] > scenario.duration_s:
